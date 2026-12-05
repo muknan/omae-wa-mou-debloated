@@ -77,7 +77,8 @@ again. Coming from 1.7, the old list address and width carry over as the same fi
 
 The plugin also carries the fix for a MediaTek firmware fault: after a 25 fps video the panel stays at 50 Hz and the
 home screen judders until a restart. `PanelResetActivity` plays a silent black 24 fps clip in a 2-pixel corner for
-under a second, which puts the panel back to 60 Hz; nothing shows on screen. The TV's background helper starts it by
+under a second, which puts the panel back to 60 Hz; nothing shows on screen, and it never takes the remote: a
+press made while it plays reaches the home screen as soon as it ends. The TV's background helper starts it by
 itself when needed ([docs/09](../../../docs/09-extras.md#home-screen-judders-after-a-video-until-you-restart)). By hand:
 
 ```powershell

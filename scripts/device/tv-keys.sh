@@ -17,7 +17,8 @@
 #    connected:true]" (system log, tag HDMI). Xiaomi's own "new source" switch sees it too but gives up when another
 #    launcher (Projectivy) is the home screen. This helper reads that log line (logcat, ~0.01 s of CPU a minute) and:
 #      - turned on, the TV awake and the home screen in front: opens the input (the same passthrough link);
-#      - turned off, the TV awake and Live TV in front on that input: back to the home screen (a Home key press).
+#      - turned off, the TV awake and Live TV in front on that input: back to the home screen (the home app opened
+#        directly, so the firmware's own launcher doesn't flash first).
 #    Anything else in front (an app, another input) or the TV asleep: it leaves the screen alone. It never wakes the
 #    TV, never sends anything to the console and never turns anything off.
 #
@@ -103,6 +104,17 @@ if [ -n "$AUTO_SWITCH_INPUT" ]; then
         auri=$(link "$aid")
         alapp=$(live_app "$auri")
         home=$(cmd role get-role-holders android.app.role.HOME 2>/dev/null)
+        # Back home = open the home app's own screen. A Home key press goes through the firmware, which opens its own
+        # launcher (Google TV's) first; another home app (Projectivy) takes over ~1.7 s later, so its screen flashed
+        # first (2026-12-05). Opened directly, the home app comes straight back. No home app found: the Home key.
+        hact=; [ -n "$home" ] && hact=$(cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME -p "$home" 2>/dev/null | tail -n 1 | grep /)
+        go_home() {
+            if [ -n "$hact" ]; then
+                am start -a android.intent.action.MAIN -c android.intent.category.HOME -n "$hact" -f 0x10200000 >/dev/null 2>&1
+            else
+                input keyevent KEYCODE_HOME
+            fi
+        }
         name=$AUTO_SWITCH_INPUT; case "$name" in */*) name="HDMI $aport" ;; esac
         awake() { dumpsys power 2>/dev/null | grep -q 'mWakefulness=Awake'; }
         (
@@ -129,7 +141,7 @@ if [ -n "$AUTO_SWITCH_INPUT" ]; then
                             if ! awake; then
                                 log "$name turned off; the TV is asleep, left it"
                             elif [ -n "$on" ]; then
-                                input keyevent KEYCODE_HOME
+                                go_home
                                 log "$name turned off: back to the home screen"
                             else
                                 log "$name turned off; left the screen as it was ($(top) in front)"

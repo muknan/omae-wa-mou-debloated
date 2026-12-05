@@ -12,7 +12,7 @@ import android.os.Bundle;
 import android.util.Log;
 import android.view.Surface;
 import android.view.SurfaceHolder;
-import android.view.KeyEvent;
+import android.view.WindowManager;
 import android.view.SurfaceView;
 import android.widget.FrameLayout;
 
@@ -37,6 +37,10 @@ public final class PanelResetActivity extends Activity implements SurfaceHolder.
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        // Never takes the remote: Android holds a press made while this plays and hands it to the home screen as soon
+        // as this closes (measured on the TV: the press moved the home screen's focus). Before, this screen took the
+        // press and only closed, so his first press after coming home did nothing (2026-12-05).
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
         int size = getIntent().getIntExtra("size", 2);
         int px = size <= 0 ? FrameLayout.LayoutParams.MATCH_PARENT : size;
         FrameLayout root = new FrameLayout(this);
@@ -64,13 +68,6 @@ public final class PanelResetActivity extends Activity implements SurfaceHolder.
 
     @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) { }
     @Override public void surfaceDestroyed(SurfaceHolder holder) { }
-
-    // A remote press while it plays (under a second): close at once, so the home screen has the remote back. The panel
-    // switches as soon as the clip starts; if it was too early, tv-daily.sh sees that and tries once more.
-    @Override public boolean onKeyDown(int keyCode, KeyEvent event) {
-        finish();
-        return true;
-    }
 
     @Override protected void onPause() {
         super.onPause();
