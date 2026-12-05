@@ -361,9 +361,9 @@ function Publish-Agent {
     Write-Text $f (New-ConfText $c)
     $hadOwn = Sh1 '[ -f /data/local/tmp/tv-apply.sh ] && [ ! -f /data/local/tmp/tv-apply.conf ] && echo yes'
     if ($hadOwn -eq 'yes') { [void](Sh 'cp /data/local/tmp/tv-apply.sh /data/local/tmp/tv-apply.sh.bak'); Info 'Kept a copy of the existing tv-apply.sh as tv-apply.sh.bak' }
-    foreach ($s in 'tv-apply.sh', 'tv-refresh.sh', 'tv-daily.sh', 'tv-volhold.sh', 'tv-keys.sh', 'tv-next.sh') { Send-File ([IO.Path]::Combine($script:Root, 'scripts', 'device', $s)) "/data/local/tmp/$s" }
+    foreach ($s in 'tv-apply.sh', 'tv-refresh.sh', 'tv-daily.sh', 'tv-volhold.sh', 'tv-keys.sh', 'tv-next.sh', 'tv-check.sh') { Send-File ([IO.Path]::Combine($script:Root, 'scripts', 'device', $s)) "/data/local/tmp/$s" }
     Send-File $f /data/local/tmp/tv-apply.conf
-    [void](Sh 'chmod 755 /data/local/tmp/tv-apply.sh /data/local/tmp/tv-refresh.sh /data/local/tmp/tv-daily.sh /data/local/tmp/tv-volhold.sh /data/local/tmp/tv-keys.sh /data/local/tmp/tv-next.sh; chmod 644 /data/local/tmp/tv-apply.conf')
+    [void](Sh 'chmod 755 /data/local/tmp/tv-apply.sh /data/local/tmp/tv-refresh.sh /data/local/tmp/tv-daily.sh /data/local/tmp/tv-volhold.sh /data/local/tmp/tv-keys.sh /data/local/tmp/tv-next.sh /data/local/tmp/tv-check.sh; chmod 644 /data/local/tmp/tv-apply.conf')
     # Running helpers keep their old code until they're restarted: stop them, tv-apply.sh starts them again.
     [void](Sh 'kill $(cat /data/local/tmp/tv-daily.pid 2>/dev/null) 2>/dev/null; for p in $(cat /data/local/tmp/tv-volhold.pid 2>/dev/null); do kill $p; pkill -P $p; done 2>/dev/null; rm -f /data/local/tmp/tv-volhold.pid /data/local/tmp/tv-volhold.held')
     $out = Sh 'sh /data/local/tmp/tv-apply.sh; tail -n 40 /data/local/tmp/tv-apply.log'
@@ -885,7 +885,7 @@ function Invoke-Undo {
         # Netflix back on the power-saving whitelist (UNWHITELIST_NETFLIX took it off; Android remembers that across
         # restarts), plus what the boot helper setup leaves behind.
         [void](Sh 'cmd deviceidle sys-whitelist +com.netflix.ninja >/dev/null 2>&1; cmd deviceidle whitelist -com.termux >/dev/null 2>&1; cmd deviceidle whitelist -com.termux.boot >/dev/null 2>&1; rm -rf /sdcard/Download/tvagent /data/local/tmp/keymapper_sysbridge_starter')
-        [void](Sh 'rm -f /data/local/tmp/tv-apply.sh /data/local/tmp/tv-refresh.sh /data/local/tmp/tv-apply.conf /data/local/tmp/tv-apply.log /data/local/tmp/tv-apply.boot; [ -f /data/local/tmp/tv-apply.sh.bak ] && mv /data/local/tmp/tv-apply.sh.bak /data/local/tmp/tv-apply.sh')
+        [void](Sh 'rm -f /data/local/tmp/tv-check.sh /data/local/tmp/tv-check.seen /data/local/tmp/tv-apply.sh /data/local/tmp/tv-refresh.sh /data/local/tmp/tv-apply.conf /data/local/tmp/tv-apply.log /data/local/tmp/tv-apply.boot; [ -f /data/local/tmp/tv-apply.sh.bak ] && mv /data/local/tmp/tv-apply.sh.bak /data/local/tmp/tv-apply.sh')
         Ok 'scripts removed from the TV'
     }
     $inst = @($ch | Where-Object { $_.type -eq 'install' })
@@ -924,7 +924,9 @@ function Show-Status {
         'echo keepoff=$(cat $d/tv-apply.keepoff 2>/dev/null | wc -w); ' +
         'echo notifs=$(cmd notification list 2>/dev/null | grep -cE ''\|(io.github.sds100.keymapper|com.tpn.adbautoenable)\|''); ' +
         'echo dns=$(settings get global private_dns_mode) $(settings get global private_dns_specifier); ' +
-        'echo drops=$(dumpsys wifi 2>/dev/null | grep -c CMD_IP_REACHABILITY_LOST); ' +
+        # Real drops, one per 10 minutes (a drop logs several disconnect lines). Not CMD_IP_REACHABILITY_LOST: with
+        # the IPv6 router fix on, the TV logs hundreds of those in standby and stays connected.
+        'echo drops=$(dumpsys wifi 2>/dev/null | grep ''^[0-9-]* [0-9:.]* NETWORK_DISCONNECTION_EVENT'' | cut -c1-10 | uniq | wc -l); ' +
         'echo v6fix=$(device_config get connectivity ip_reachability_ignore_incompleted_ipv6_default_router_version); ' +
         'echo appkeys=$(pm path com.google.android.apps.tv.launcherx >/dev/null 2>&1 && { cmd appops get com.google.android.apps.tv.launcherx SYSTEM_ALERT_WINDOW | grep -c '': allow''; } || echo n)') |
         ForEach-Object { if ($_ -match '^(\w+)=(.*)$') { $h[$Matches[1]] = $Matches[2].Trim() } }
@@ -947,6 +949,13 @@ function Show-Status {
     $drops = [int]$h.drops
     Info ("{0,-32} {1}" -f 'Wi-Fi IPv6 router fix', $(if ($h.v6fix -eq '1') { 'on' } else { 'off' }))
     Info ("{0,-32} {1}" -f 'Wi-Fi reconnects this boot', $(if ($drops -ge 3) { "$drops - see docs/09 'Wi-Fi that keeps dropping'" } else { "$drops" }))
+    # The TV's own self-check (tv-check.sh): everything the helpers set up still in place.
+    $chk = @(Sh '[ -f /data/local/tmp/tv-check.sh ] && sh /data/local/tmp/tv-check.sh 2>/dev/null')
+    if ($chk.Count) {
+        $probs = @($chk | Where-Object { $_ -match '^PROBLEM' } | ForEach-Object { $_ -replace '^PROBLEM\s+', '' })
+        Info ("{0,-32} {1}" -f 'Self-check', $(if ($probs.Count) { "$($probs.Count) problem(s):" } else { 'everything in place' }))
+        foreach ($p in $probs) { Warn "  $p" }
+    }
     Say '  Last lines of the TV''s own log:' White
     Sh 'tail -n 6 /data/local/tmp/tv-apply.log 2>/dev/null' | ForEach-Object { Info $_ }
 }

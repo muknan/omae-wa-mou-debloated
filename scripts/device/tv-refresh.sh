@@ -11,3 +11,9 @@ echo "$(date '+%F %T') refresh start (MemAvailable $(mem) kB)" >> "$LOG"
 sh /data/local/tmp/tv-apply.sh
 am kill-all
 echo "$(date '+%F %T') refresh done (MemAvailable $(mem) kB)" >> "$LOG"
+# 3. Checks everything is still in place (tv-check.sh) and logs what isn't, so a quiet breakage shows up here.
+if [ -f /data/local/tmp/tv-check.sh ]; then
+    sh /data/local/tmp/tv-check.sh 2>/dev/null | sed -n 's/^PROBLEM *//p' | while read -r m; do
+        echo "$(date '+%F %T') check: $m" >> "$LOG"
+    done
+fi

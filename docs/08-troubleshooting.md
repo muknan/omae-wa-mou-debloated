@@ -3,7 +3,11 @@
 First try: double-click **Start-Here.cmd** again. It remembers your TV and offers *Show status* and *Undo everything*.
 *Show status* is a quick health check: did the boot helper run this boot, is Key Mapper's Expert Mode running, is
 the background helper running (and when it last refreshed), any helper notifications showing, Private DNS, and how
-often Wi-Fi reconnected since boot (many reconnects point at the router, see the row below).
+often Wi-Fi reconnected since boot (many reconnects point at the router, see the row below). It ends with the TV's
+own self-check, which looks at everything the helpers set up (helpers running, animation and Wi-Fi settings, the
+remote's app buttons, apps kept off, the panel fix) and lists anything that isn't in place. Without the wizard:
+`adb shell sh /data/local/tmp/tv-check.sh`. Every refresh (so at least once a day) runs it too and writes any
+problem to the log as `check: ...` (`adb shell "grep check: /data/local/tmp/tv-apply.log"`).
 
 ## Connecting
 

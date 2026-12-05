@@ -236,7 +236,11 @@ uninstall the helper apps it installed. Then the TV restarts.
 .\setup\Wizard.ps1 -Device 192.168.1.50 -Status      # health check: boot helper, Expert Mode, Wi-Fi drops, ...
 .\setup\Wizard.ps1 -Device 192.168.1.50 -Undo
 .\tests\DryRun.ps1 -Device 192.168.1.50              # run the steps with every change printed instead of done
+.\tests\Check-All.ps1                                 # every test in the repo (ShellCheck, PowerShell, Wallhaven Shuffle)
+.\tests\Check-All.ps1 -Device 192.168.1.50:5555 -Behaviour   # + the TV's self-check and on-TV behaviour tests
 ```
+The behaviour tests press buttons on the TV (open YouTube, switch to an HDMI input and back), so run them only while
+it sits idle on the home screen.
 
 ### Manual mode and all guides
 

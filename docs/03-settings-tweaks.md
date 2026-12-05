@@ -11,7 +11,7 @@ adb shell settings put global transition_animation_scale 0.5
 adb shell settings put global animator_duration_scale 0.5
 ```
 `0.5` = twice as fast, `0` = off, `1.0` = stock. Makes navigation *feel* faster; it doesn't speed up the CPU.
-Some firmwares reset these at boot (Xiaomi resets `animator_duration_scale` every time). `tv-apply.sh` re-applies them, plus Xiaomi's hidden `mitv_fast_cur_anim_scale` key.
+Some firmwares reset these at boot (Xiaomi resets `animator_duration_scale` every time). `tv-apply.sh` re-applies them, plus Xiaomi's hidden `mitv_fast_cur_anim_scale` key (the firmware writes 1.0 back into that one whenever an app opens, while the three above stay as set; they're the ones that count).
 
 ## Small background savers
 ```powershell

@@ -24,6 +24,8 @@
 #     silent 24 fps clip in two pixels, under a second), which puts it back to 60 Hz. At most two tries each time.
 #   - KEEP_OFF: every 5 minutes, any app on the list tv-apply.sh wrote (tv-apply.keepoff) that an update switched
 #     back on is switched off again (one `pm list`, ~0.07 s).
+#   - APP_BUTTONS_FIX: every 10 minutes, Google TV's launcher is allowed to open apps again if that was reset (the
+#     remote's YouTube, Prime Video... buttons go through it; see tv-apply.sh).
 #   - The volume and input (Live TV button, auto switch) helpers are restarted if they ended.
 # Settings are re-read from tv-apply.conf at every check; with everything switched off it exits by itself.
 DIR=/data/local/tmp
@@ -43,6 +45,7 @@ mkdir -p $IDLE
 # Pauses without starting a command each time: `read -t` on the output of one sleeping co-process, which never
 # writes. A stop signal (kill) interrupts the read, so the script ends right away instead of after the pause.
 # Single quotes: $napper must be read when the signal comes, not now.
+# shellcheck disable=SC2118  # mksh (Android's sh) co-process, not bash's |&
 sleep 2147483 |&
 napper=$!
 exec 3<&p
@@ -55,6 +58,7 @@ nap() {
     # start a new one.
     if [ $(( ${u1%%.*} - ${u0%%.*} + 1 )) -lt "$1" ]; then
         sleep "$1"
+        # shellcheck disable=SC2118  # mksh (Android's sh) co-process, not bash's |&
         sleep 2147483 |&
         napper=$!
         exec 3<&p
@@ -132,12 +136,14 @@ while true; do
     QUIET_APPS="io.github.sds100.keymapper com.tpn.adbautoenable"
     IDLE_TRIM_MINUTES=10
     WIFI_IPV6_ROUTER_FIX=1
+    APP_BUTTONS_FIX=1
     LIVE_TV_BUTTON_INPUT=
     AUTO_SWITCH_INPUT=
     # shellcheck source=/dev/null
     [ -f $DIR/tv-apply.conf ] && . $DIR/tv-apply.conf
     [ -f $DIR/tv-refresh.sh ] || DAILY_REFRESH=0
     read -r up _ < /proc/uptime; now=${up%%.*}                  # seconds since boot
+    if [ "$ticks" = 1 ]; then gtv=com.google.android.apps.tv.launcherx; pm path $gtv >/dev/null 2>&1 || gtv=; fi
     # Panel fix: the plugin's reset screen installed? (at the start, then hourly) Which process is the home screen?
     if [ "$PANEL_60HZ_FIX" = "1" ]; then
         if [ "$ticks" = 1 ] || [ $((ticks % 60)) -eq 0 ]; then
@@ -203,6 +209,14 @@ while true; do
             [ -z "$v" ] || [ "$v" = "1" ] || { device_config put connectivity $k 1 >/dev/null 2>&1 && log "Wi-Fi IPv6 router fix: set $k again (was $v)"; }
         done
     fi
+    # The remote's app buttons (APP_BUTTONS_FIX in tv-apply.sh): every 10 minutes, allow Google TV's launcher to open
+    # apps again if anything (an update of it, a reset) took that away, so the buttons never stay dead until a refresh.
+    if [ "$APP_BUTTONS_FIX" = "1" ] && [ $((ticks % 10)) -eq 1 ] && [ -n "$gtv" ]; then
+        case "$(cmd appops get $gtv SYSTEM_ALERT_WINDOW 2>/dev/null)" in
+            *": allow"*) ;;
+            *) cmd appops set $gtv SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1 && log "app buttons: allowed Google TV's launcher to open apps again (something had reset it)" ;;
+        esac
+    fi
 
     # Idle trim, by Android's own priority for the app's process (oom_score_adj, a file read: no dumpsys every
     # minute). Below 700 it's in use: on screen 0, visible 100, playing or a foreground service 200, a running
@@ -239,6 +253,7 @@ while true; do
     fi
 
     [ "$DAILY_REFRESH" = "1" ] || continue
+    # shellcheck disable=SC2046  # deliberate: the three words become $1 $2 $3
     set -- $(date '+%s %F %H')                                   # one date call: seconds, day, hour
     [ "$1" -gt $((${BUILT:-0} + 172800)) ] || continue           # the clock isn't set yet (it starts at the build date)
     today=$2; hour=${3#0}

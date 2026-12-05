@@ -218,11 +218,13 @@ takes a few minutes. Restoring a Key Mapper backup file works with File Manager+
 If the Wi-Fi icon blinks off every few minutes, or videos rebuffer for no reason, check this first:
 
 ```powershell
+adb shell "dumpsys wifi | grep NETWORK_DISCONNECTION_EVENT"
 adb shell "dumpsys wifi | grep -c CMD_IP_REACHABILITY_LOST"
 adb shell "logcat -d | grep -m3 'NUD_FAILED'"
 ```
 
-Several `IP_REACHABILITY_LOST` events, with `NUD_FAILED` for `fe80::...`, mean the **router's IPv6 is half-broken**:
+The first shows when the TV really dropped off Wi-Fi (the wizard's status counts these). Several
+`IP_REACHABILITY_LOST` events, with `NUD_FAILED` for `fe80::...`, mean the **router's IPv6 is half-broken**:
 it announces itself as the IPv6 gateway (the TV even gets an IPv6 address) but doesn't answer at its own address.
 Android checks the gateway, gets no reply for ~18 s, decides IPv6 is lost and resets the whole connection, about a
 second each time. The test TV did this every 4-9 minutes on a locked ISP router.
@@ -241,6 +243,8 @@ adb shell device_config put connectivity ip_reachability_ignore_incompleted_ipv6
 
 It takes effect from the next reconnect. After that, the log shows `remove incomplete IPv6 neighbor fe80::...`
 instead of a reset (`adb shell "logcat -d | grep 'remove incomplete'"`), and the wizard's status shows whether the fix is on.
+`IP_REACHABILITY_LOST` lines keep coming (hundreds while the TV sleeps), but the connection stays up: count drops,
+not those.
 Undo: `adb shell device_config delete connectivity <name>` for both, or set `WIFI_IPV6_ROUTER_FIX="0"`.
 
 (Found by reading the TV's own network module: these switches only skip an IPv6 gateway that fails while IPv4 is

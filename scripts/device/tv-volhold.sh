@@ -46,13 +46,14 @@ echo $$ > $DIR/tv-volhold.pid
 rm -f $HELD
 # The pause between steps: `read -t` on a sleeping co-process that never writes, so no command is started per step
 # (a `sleep` costs ~45 ms here, more than the pause itself). Stopping the helper stops it too (it's a child).
+# shellcheck disable=SC2118  # mksh (Android's sh) co-process, not bash's |&
 sleep 2147483 |&
 exec 3<&p
 
 # getevent ends when an input device goes away (the Bluetooth remote disconnects when the TV sleeps, or a battery
 # change), so listen again whenever it does; a hold in progress stops then too.
 while true; do
-    getevent -lq 2>/dev/null | while read -r dev type key state; do
+    getevent -lq 2>/dev/null | while read -r _ type key state; do
         [ "$type" = EV_KEY ] || continue
         case "$key:$state" in
             KEY_VOLUMEUP:DOWN | KEY_VOLUMEDOWN:DOWN)
