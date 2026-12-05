@@ -9,8 +9,8 @@
 //   dev:<id>   a hash per device: h (its token's hash), v (the doc version, so a device's poll is one read),
 //              st (what it shows now), seen, live (a remote is open: poll faster until then), cmds (recent commands).
 //   pair:<code> / claim:<hash> / link:<code>   pairing and sign-in codes, gone after 10 / 10 / 2 minutes.
-// A device polls with one HGETALL; it reads the doc only when doc.v changed. So two devices checking in every 20-30 s
-// stay well inside Upstash's free 500k commands a month.
+// A device polls with one HGETALL; it reads the doc only when doc.v changed (every 10 s, every 1.5 s while a remote is
+// open and in use).
 import crypto from 'node:crypto';
 import { listQuery, normTopic } from './core.js';
 
@@ -58,6 +58,7 @@ export function memoryStore() {
       case 'DEL': { const had = !!e; kv.delete(k); return had ? 1 : 0; }
       case 'INCR': { const n = (e ? Number(e.v) : 0) + 1; kv.set(k, { v: String(n), exp: e ? e.exp : 0 }); return n; }
       case 'EXPIRE': if (!e) return 0; e.exp = Date.now() + Number(a[0]) * 1000; return 1;
+      case 'TTL': return !e ? -2 : !e.exp ? -1 : Math.ceil((e.exp - Date.now()) / 1000);
       case 'HGETALL': return e && e.h ? [...e.h].flat() : [];
       case 'HSET': {
         const h = e && e.h ? e.h : new Map();
@@ -312,13 +313,13 @@ export function applyOp(doc, op) {
       return null;
     }
     case 'settings': {
-      const d = doc.devices[o.device];
+      const d = deviceIn(doc, o.device);
       if (!d || !d.settings) return 'That device is gone';
       d.settings = normSettings(o.patch, d.settings);
       return null;
     }
     case 'name': {
-      const d = doc.devices[o.device];
+      const d = deviceIn(doc, o.device);
       if (!d) return 'That device is gone';
       const n = clip(o.name, 40);
       if (!n) return 'Type a name';
@@ -328,6 +329,9 @@ export function applyOp(doc, op) {
     default: return 'Unknown change';
   }
 }
+
+// A device in the doc by its id, or null: only the doc's own entries (an id like "__proto__" or "toString" isn't one).
+const deviceIn = (doc, id) => (typeof id === 'string' && Object.hasOwn(doc.devices, id) ? doc.devices[id] : null);
 
 // ---- the handlers (one function, api/sync.js, routes here by ?a=)
 
@@ -387,10 +391,14 @@ async function authed(store, req) {
   return { id: m[1], h };
 }
 
-// Allows `max` of `what` per `seconds` (all callers together): pairing codes and wrong keys, which anyone can try.
+// Allows `max` of `what` per `seconds` from one caller (by address, hashed), so nobody can use up everyone's
+// tries (one shared counter let 60 requests from anywhere block pairing for all). A counter left without an expiry
+// (its EXPIRE failed) gets one on the next try, so it can never block for good.
+const callerOf = (req) => sha(String(req.headers['x-real-ip'] || String(req.headers['x-forwarded-for'] || '').split(',')[0] || 'unknown').trim()).slice(0, 16);
 async function limit(store, what, max, seconds) {
-  const [n] = await store.pipe([['INCR', K.limit(what)]]);
-  if (n === 1) await store.cmd('EXPIRE', K.limit(what), seconds);
+  const key = K.limit(what);
+  const [n, ttl] = await store.pipe([['INCR', key], ['TTL', key]]);
+  if (Number(ttl) < 0) await store.cmd('EXPIRE', key, seconds);
   if (n > max) fail(429, 'Too many tries; wait a few minutes');
 }
 
@@ -433,7 +441,8 @@ const ACTIONS = {
     if (!key) fail(403, 'SYNC_KEY isn\'t set on the service, so only pairing works');
     const given = String(b.key || '').trim();
     if (!(given.length === key.length && crypto.timingSafeEqual(Buffer.from(given), Buffer.from(key)))) {
-      await limit(store, 'key', 10, 900);
+      await limit(store, `key:${callerOf(req)}`, 10, 900);
+      await limit(store, 'key', 100, 900);   // and a cap for everyone together, against guessing from many addresses
       fail(403, 'That isn\'t the sync key');
     }
     return newDevice(store, b.kind, b.name, b.settings);
@@ -443,7 +452,7 @@ const ACTIONS = {
   async pair(store, req) {
     const b = body(req);
     if (!KINDS.has(b.kind)) fail(400, 'Unknown kind of device');
-    await limit(store, 'pair', 60, 600);
+    await limit(store, `pair:${callerOf(req)}`, 60, 600);
     const claim = crypto.randomBytes(24).toString('base64url');
     const settings = b.settings && JSON.stringify(b.settings).length < 4000 ? b.settings : undefined;
     for (let i = 0; i < 20; i++) {
@@ -471,10 +480,9 @@ const ACTIONS = {
     const me = await authed(store, req);
     const b = body(req), code = String(b.code || '').replace(/\D/g, '');
     if (code.length !== 6) fail(400, 'The code has 6 digits');
-    const raw = await store.cmd('GET', K.pair(code));
+    const raw = await store.cmd('GETDEL', K.pair(code));   // read and gone in one step: a code approves one device, even if two approvals race
     if (!raw) fail(404, 'No device is showing that code (codes last 10 minutes)');
     const rec = JSON.parse(raw);
-    await store.cmd('DEL', K.pair(code)); // first: a code approves one device, even if two approvals race
     const dev = await newDevice(store, rec.kind, clip(b.name, 40) || rec.name, rec.settings);
     await store.cmd('SET', K.claim(rec.claim), JSON.stringify({ token: dev.token, id: dev.id, name: dev.name }), 'EX', 600);
     return { id: dev.id, name: dev.name, kind: rec.kind, by: me.id };
@@ -551,7 +559,7 @@ const ACTIONS = {
   async cmd(store, req) {
     await authed(store, req);
     const b = body(req), c = b.cmd && typeof b.cmd === 'object' ? b.cmd : {};
-    const doc = await readDocQuick(store), d = doc.devices[b.device];
+    const doc = await readDocQuick(store), d = deviceIn(doc, b.device);
     if (!d || d.kind === 'web') fail(404, 'That device is gone');
     const entry = { type: c.type, at: Date.now() };
     if (c.type === 'show') { entry.item = normItem(c.item); if (!entry.item) fail(400, 'Only Wallhaven wallpapers can be sent'); }
@@ -572,7 +580,8 @@ const ACTIONS = {
   async forget(store, req) {
     const { id: me } = await authed(store, req);
     const target = String(body(req).device || me);
-    await withDoc(store, (d) => { delete d.devices[target]; });
+    if (!/^[a-z2-9]{10}$/.test(target)) fail(400, 'That isn\'t a device');
+    await withDoc(store, (d) => { if (Object.hasOwn(d.devices, target)) delete d.devices[target]; });
     await store.cmd('DEL', K.dev(target));
     return { ok: true, self: target === me };
   },

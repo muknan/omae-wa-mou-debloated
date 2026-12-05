@@ -6,8 +6,8 @@ import { listParams, listQuery, passes } from '../lib/core.js';
 
 process.env.SYNC_KEY = 'test-key-0123456789';
 
-function call(store, a, { method, token, body, query } = {}) {
-  const req = { method: method || (['hello', 'state', 'wall'].includes(a) ? 'GET' : 'POST'), query: { a, ...query }, headers: {}, body };
+function call(store, a, { method, token, body, query, ip } = {}) {
+  const req = { method: method || (['hello', 'state', 'wall'].includes(a) ? 'GET' : 'POST'), query: { a, ...query }, headers: ip ? { 'x-forwarded-for': ip } : {}, body };
   if (token) req.headers.authorization = `Bearer ${token}`;
   return new Promise((resolve) => {
     const res = { headers: {}, setHeader(k, v) { this.headers[k] = v; }, status(code) { this.code = code; return this; }, json(j) { resolve({ code: this.code, ...j }); } };
@@ -66,6 +66,40 @@ test('pairing: code, approve once, claim once, expired codes', async () => {
   assert.equal(st.doc.devices[got.id].settings.filters.maxw, 3840); // TV default
   assert.equal((await call(store, 'claim', { body: { claim: 'x'.repeat(32) } })).code, 404);
   assert.equal((await call(store, 'approve', { token: pc.token, body: { code: '12345' } })).code, 400);
+});
+
+test('pairing limits count per caller, and a counter can never block for good', async () => {
+  const { store } = await setup();
+  const pair = async (ip) => { const r = await call(store, 'pair', { ip, body: { kind: 'tv' } }); return r.error ? r.code : 200; };   // a pair answer's own "code" is the 6 digits
+  for (let i = 0; i < 60; i++) assert.equal(await pair('203.0.113.9'), 200);
+  assert.equal(await pair('203.0.113.9'), 429);
+  assert.equal(await pair('198.51.100.4, 10.0.0.1'), 200, 'another caller still pairs');
+  // a counter whose EXPIRE never happened (it had no expiry) gets one on the next try
+  const key = [...store.kv.keys()].find((k) => k.startsWith('whs:limit:pair:'));
+  store.kv.get(key).exp = 0;
+  await call(store, 'pair', { ip: '203.0.113.9', body: { kind: 'tv' } });
+  assert.ok(store.kv.get(key).exp > Date.now(), 'the stuck counter got an expiry');
+});
+
+test('two approvals of one code at once make one device', async () => {
+  const { store, pc } = await setup();
+  const p = await call(store, 'pair', { body: { kind: 'tv' } });
+  const [a, b] = await Promise.all([1, 2].map(() => call(store, 'approve', { token: pc.token, body: { code: p.code } })));
+  assert.deepEqual([a.code, b.code].sort(), [200, 404]);
+  const st = await call(store, 'state', { token: pc.token });
+  assert.equal(Object.values(st.doc.devices).filter((d) => d.kind === 'tv').length, 1);
+});
+
+test('device ids that are object keys ("__proto__", "toString") are no device', async () => {
+  const { store, pc } = await setup();
+  for (const device of ['__proto__', 'toString', 'constructor']) {
+    const r = await call(store, 'op', { token: pc.token, body: { ops: [{ op: 'name', device, name: 'x' }, { op: 'settings', device, patch: { every: 5 } }] } });
+    assert.equal(r.errors.length, 2, device);
+    assert.equal((await call(store, 'cmd', { token: pc.token, body: { device, cmd: { type: 'next' } } })).code, 404, device);
+    assert.equal((await call(store, 'forget', { token: pc.token, body: { device } })).code, 400, device);
+  }
+  assert.equal(({}).name, undefined, 'Object.prototype untouched');
+  assert.equal([...store.kv.keys()].filter((k) => /whs:dev:(__proto__|toString|constructor)/.test(k)).length, 0);
 });
 
 test('sign-in links work once', async () => {

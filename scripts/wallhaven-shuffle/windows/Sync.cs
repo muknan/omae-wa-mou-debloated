@@ -50,7 +50,6 @@ namespace WallhavenShuffle
         public const int FavLimit = 100000;
         public const string FavNote = "How many people favourited a wallpaper on Wallhaven. Leave At most empty for no upper limit.";
         public const string ToplistFavNote = "Only wallpapers with at least this many favourites on Wallhaven. 0 shows any.";
-        public const string OrderNote = "Most first goes from the most favourited down. Anything else you shuffle from joins in by its favourites.";
         // A number typed in: digits (commas and spaces allowed, as in 1,500), 0 to 100,000; -1 if it isn't one.
         public static int ParseFav(string v)
         {
@@ -391,6 +390,28 @@ namespace WallhavenShuffle
                 { "every", Every }, { "paused", Paused }, { "keep", Keep } };
         }
 
+        // What differs in `now` from `was` (null = everything): whole values, but single filters, since the service
+        // merges filters one by one. The Most favourited range goes whole (its two ends depend on each other).
+        public static Dictionary<string, object> Changes(Dictionary<string, object> now, Dictionary<string, object> was)
+        {
+            if (was == null) return now;
+            var d = new Dictionary<string, object>();
+            foreach (var kv in now)
+            {
+                object old;
+                if (was.TryGetValue(kv.Key, out old) && Json.Write(old) == Json.Write(kv.Value)) continue;
+                var nf = kv.Value as Dictionary<string, object>; var of = old as Dictionary<string, object>;
+                if (kv.Key == "filters" && nf != null && of != null)
+                {
+                    var f = new Dictionary<string, object>();
+                    foreach (var x in nf) { object y; if (!of.TryGetValue(x.Key, out y) || Json.Write(y) != Json.Write(x.Value)) f[x.Key] = x.Value; }
+                    d[kv.Key] = f;
+                }
+                else d[kv.Key] = kv.Value;
+            }
+            return d;
+        }
+
         public static DeviceSettings FromDict(Dictionary<string, object> d)
         {
             var s = new DeviceSettings();
@@ -445,7 +466,9 @@ namespace WallhavenShuffle
     // One request to /api/sync/<action>. Throws SyncError with the service's own words (Status 0 = no connection).
     static class SyncClient
     {
-        public const string UserAgent = "WallhavenShuffle-Windows/2.9";
+        // the version in one place (AssemblyVersion): the service, Wallhaven and the remote all see the same one
+        public static readonly string Version = typeof(SyncClient).Assembly.GetName().Version.ToString(2);
+        public static readonly string UserAgent = "WallhavenShuffle-Windows/" + Version;
 
         public static Dictionary<string, object> Call(string server, string action, Dictionary<string, object> body, string token)
         {

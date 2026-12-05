@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="io.github.muknan.wallhavenshuffle"
-    android:versionCode="24"
-    android:versionName="1.23">
+    android:versionCode="25"
+    android:versionName="1.24">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
     <uses-permission android:name="android.permission.INTERNET" />
@@ -39,7 +39,7 @@
             <meta-data android:name="uuid" android:value="7987f08d-6228-4006-aa7e-ef456f06bac9" />
             <meta-data android:name="name" android:value="Wallhaven Shuffle" />
             <meta-data android:name="settingsActivity" android:value=".SettingsActivity" />
-            <!-- One wallpaper at a time, kept for 30 s: at every change Projectivy asks again and gets the next. -->
+            <!-- One wallpaper at a time, kept for a second: at every change Projectivy asks again and gets the next. -->
             <meta-data android:name="itemsCacheDurationMillis" android:value="1000" />
             <!-- TIME_ELAPSED only. -->
             <meta-data android:name="updateMode" android:value="1" />

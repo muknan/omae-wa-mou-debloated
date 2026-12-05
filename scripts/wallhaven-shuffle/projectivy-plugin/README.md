@@ -42,7 +42,7 @@ To go back, choose **Booru Wallpaper Provider** (or anything else) there. Uninst
 ## Settings
 
 The settings screen shows the wallpaper on screen with **Keep**, **Previous**, **Pause**, **Next**, **Save to
-Favourites**, **Add to playlist** and **Never show**, and on the right a short list of rows, each opening a picker made for the remote:
+Favourites**, **Add to playlist** and **Never show this one**, and on the right a short list of rows, each opening a picker made for the remote:
 
 - **Shuffle from**: Wallhaven, Favourites and your playlists, in any mix (one round through all of them).
 - **Hidden wallpapers**: how many are never shown; it opens them as a grid. OK on a tile picks it (a tick), then
@@ -60,7 +60,7 @@ Favourites**, **Add to playlist** and **Never show**, and on the right a short l
 - **Sync**: **Pair with your phone or PC** shows a 6-digit code; type it in the remote (Devices > Pair a device) or on
   the PC (Remote > Pair a device). Paired, the playlists, Favourites and Hidden are shared, the remote can change
   everything here and send Next, Previous or a wallpaper, and Hide on any device leaves it out here too.
-- **Service**: the address, and **Get a fresh list now**.
+- **Service**: the address, and **Get a fresh list**. Changing the address signs this TV out (pair it again there), so its sign-in never goes to another server.
 
 Paired, a background thread checks in every 10 s while the screen is on and the plugin is in use (every 1.5 s
 while a remote is open), with one small request. Settings made on the TV while offline go up at the next check-in.

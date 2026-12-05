@@ -295,6 +295,7 @@
         headers: { ...(used ? { authorization: `Bearer ${used}` } : {}), ...(body ? { 'content-type': 'application/json' } : {}) },
         body: body ? JSON.stringify(body) : undefined,
         cache: 'no-store',
+        signal: AbortSignal.timeout(15000),   // a request that hangs (a dead connection) fails like one that can't connect
       });
     } catch {
       throw Object.assign(new Error('No connection. Check the network and try again.'), { status: 0 });
@@ -344,6 +345,7 @@
 
   let opSeq = 0;
   async function ops(list, { toast: msg, undo } = {}) {
+    const before = structuredClone(S.doc);
     list.forEach(localApply);
     changed();
     const mine = ++opSeq;
@@ -355,8 +357,9 @@
       else if (msg) toast(msg, { undo });
       return j;
     } catch (e) {
-      toast(e.message, { err: true });
-      S.docStale = true;   // the change shown here didn't land: the next answer brings the whole doc back
+      toast(e.status === 0 ? 'Not changed: no connection. Check the network and try again.' : e.message, { err: true });
+      if (mine === opSeq) S.doc = before;   // the change shown here didn't land: take it back now (offline too)
+      S.docStale = true;   // and the next answer brings the whole doc back
       refresh(true);
     } finally {
       S.inFlight--;
@@ -635,14 +638,16 @@
     else ops([{ op: 'add', pl: 'fav', item: it }], { toast: 'Saved to Favourites' });
   }
   function hide(it, device) {
-    ops([{ op: 'add', pl: 'hidden', item: it }], { toast: 'Hidden on every device', undo: () => ops([{ op: 'remove', pl: 'hidden', id: it.id }]) });
+    const done = ops([{ op: 'add', pl: 'hidden', item: it }], { toast: 'Hidden on every device', undo: () => ops([{ op: 'remove', pl: 'hidden', id: it.id }]) });
     // the one on screen: the device moves on by itself when it sees Hidden change; the page shows it coming meanwhile
     const st = S.status[device]?.st;
     if (device && st?.cur?.id === it.id) {
       const up = st.up?.id && st.up.id !== it.id ? st.up : null;
-      UI.pending[device] = { type: 'next', from: st.cur.key || '', at: Date.now(), sent: Date.now(), acked: Date.now(), ahead: up ? { id: up.id, ext: up.ext, res: up.res, fav: up.fav } : null };
+      const p = UI.pending[device] = { type: 'next', from: st.cur.key || '', at: Date.now(), sent: Date.now(), acked: Date.now(), ahead: up ? { id: up.id, ext: up.ext, res: up.res, fav: up.fav } : null };
       changed();
       schedule(600);
+      // it didn't land: the device stays on it, so the page stops showing it changing
+      done.then((j) => { if ((!j || j.errors?.length) && UI.pending[device] === p) { delete UI.pending[device]; changed(); } });
     }
   }
   async function newPlaylist(withItem, forDevice) {
@@ -947,8 +952,9 @@
           d.settings ? item({ ic: 'refresh', label: 'Get a fresh list', chev: false, onclick: () => { close(); command(id, { type: 'refresh' }, `${d.name} is getting a fresh list`); } }) : null,
           item({ ic: 'edit', label: 'Rename', chev: false, onclick: async () => {
             close();
-            const name = await prompt('Rename', { value: d.name, check: (v) => (v.trim() ? null : 'Type a name') });
-            if (name && name !== d.name) ops([{ op: 'name', device: id, name }]);
+            const name = await prompt(`Rename ${d.name}`, { value: d.name,
+              check: (v) => (!v.trim() ? 'Type a name' : v.trim().length > 40 ? 'Keep it under 40 characters' : null) });   // the service keeps 40
+            if (name && name !== d.name) ops([{ op: 'name', device: id, name }], { toast: 'Renamed' });
           } })),
         group(item({ ic: 'signout', label: id === S.me ? 'Sign out of this browser' : 'Sign out', cls: 'danger', chev: false, onclick: async () => {
           close();
@@ -1031,7 +1037,7 @@
       const go = h('button', { class: 'btn primary', type: 'submit' }, 'Add');
       put(body, h('form', { class: 'pad', onsubmit: async (e) => {
         e.preventDefault();
-        const m = /(?:wallhaven\.cc\/w\/|whvn\.cc\/|wallhaven-)?([a-z0-9]{6})(?:\.\w+)?\/?$/i.exec(input.value.trim());
+        const m = /(?:wallhaven\.cc\/w\/|whvn\.cc\/|wallhaven-)?([a-z0-9]{6})(?:\.\w+)?\/?$/i.exec(input.value.trim().replace(/[?#].*$/, ''));
         if (!m) { err.textContent = 'Paste a link like wallhaven.cc/w/abc123'; return; }
         go.disabled = true; go.textContent = 'Adding…';
         try {
@@ -1212,7 +1218,8 @@
     if (!S.doc) {
       // the page's shape while the first answer comes: a title line, the picture and three rows, all quiet
       lastSig = '';
-      shell.main.replaceChildren(h('div', { 'aria-busy': 'true', 'aria-label': 'Loading' },
+      shell.main.replaceChildren(S.online ? '' : h('div', { class: 'offline pad', style: { paddingTop: '16px' } }, icon('alert'), h('span', {}, 'Can’t reach the service. Retrying…')),
+        h('div', { 'aria-busy': 'true', 'aria-label': 'Loading' },
         h('div', { class: 'switcher pad' }, h('div', { class: 'ghost-line', style: { width: '45%', height: '28px' } })),
         h('div', { class: 'hero ghost' }),
         h('div', { class: 'pad', style: { paddingTop: '18px' } }, h('div', { class: 'ghost-line', style: { width: '60%' } })),
@@ -1336,7 +1343,11 @@
         const poll = async () => {
           if (mine !== pairing) return;
           const left = Math.round((p.expires - Date.now()) / 1000);
-          if (left <= 5) return start();
+          if (left <= 5) {
+            if (!document.hidden) return start();
+            codeBox.textContent = '––– –––'; when.textContent = 'A new code when you come back to this tab';
+            return document.addEventListener('visibilitychange', () => start(), { once: true });
+          }
           when.textContent = `A new one in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
           try {
             const c = await api('claim', { body: { claim: p.claim } });

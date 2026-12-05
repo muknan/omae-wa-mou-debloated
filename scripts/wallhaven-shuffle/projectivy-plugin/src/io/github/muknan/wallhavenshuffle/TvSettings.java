@@ -58,6 +58,30 @@ final class TvSettings {
     boolean paused;
     String keep = "";
 
+    /**
+     * What differs in now from was, as the service's keys: "sources", "sort", "every", "paused", "keep", "mostfav" (its
+     * range goes whole: its two ends depend on each other) and single filters as "filters.q" (the service merges
+     * filters one by one). Null when was is null: everything.
+     */
+    static List<String> changes(TvSettings now, TvSettings was) {
+        if (was == null) return null;
+        List<String> d = new ArrayList<>();
+        if (!now.sources.equals(was.sources)) d.add("sources");
+        if (!now.sort.equals(was.sort)) d.add("sort");
+        if (!now.quality.equals(was.quality)) d.add("filters.quality");
+        if (!now.ratio.equals(was.ratio)) d.add("filters.ratio");
+        if (!now.range.equals(was.range)) d.add("filters.range");
+        if (!now.cats.equals(was.cats)) d.add("filters.cats");
+        if (!now.q.equals(was.q)) d.add("filters.q");
+        if (now.fav != was.fav) d.add("filters.fav");
+        if (now.maxw != was.maxw) d.add("filters.maxw");
+        if (now.mfFav != was.mfFav || now.mfFavmax != was.mfFavmax || !now.mfOrder.equals(was.mfOrder)) d.add("mostfav");
+        if (now.every != was.every) d.add("every");
+        if (now.paused != was.paused) d.add("paused");
+        if (!now.keep.equals(was.keep)) d.add("keep");
+        return d;
+    }
+
     /** A TV's first settings: the toplist the plugin always showed (a year of 4K and up, widescreen, no People, 50+). */
     static TvSettings defaults() {
         TvSettings s = new TvSettings();

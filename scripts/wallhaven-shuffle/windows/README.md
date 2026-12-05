@@ -53,6 +53,11 @@ toplist, the same one the TV uses. It is one exe with no installer and no .NET S
   | `Ctrl+Alt+Shift+P` | pause |
   | `Ctrl+Alt+Shift+F` | favourite |
   | `Ctrl+Alt+Shift+K` | keep this wallpaper / stop keeping it |
+  | `Ctrl+Alt+Shift+H` | never show this one (hide it) |
+  | `Ctrl+Alt+Shift+Z` | show the last hidden one again (press again for the one before) |
+
+  With the window open, the same keys work on their own: ← →, F, P, K, H (or Delete) and Z (or Ctrl+Z). Hiding shows
+  no notification, so hiding several in a row stays quiet; ⋯ > **Show the last hidden one again** appears after a hide.
 
 **Playlists**
 - A playlist is a normal folder in `Playlists`, next to the cache folder (`PlaylistsDir` in Advanced settings to put
@@ -66,7 +71,7 @@ toplist, the same one the TV uses. It is one exe with no installer and no .NET S
 - The folders and the playlists stay in step both ways: a picture copied into a playlist's folder in Explorer joins
   the playlist (within a minute), one you delete leaves it, and a new folder becomes a new playlist. Taken out of a
   playlist means to the Recycle Bin. Only files the app synced before are ever removed.
-- **Never show this one** (⋯) puts the wallpaper in **Hidden**, which every source leaves out. Hiding the one on screen moves on
+- **Never show this one** (⋯, or `Ctrl+Alt+Shift+H`) puts the wallpaper in **Hidden**, which every source leaves out. Hiding the one on screen moves on
   at once (back in history if you were going back). ⋯ > **Hidden wallpapers…** shows them as a grid: click the ones
   to show again (or Select all), then **Show N again**. The remote and the TV have the same grid.
 - **Add a folder of your pictures…** shuffles any folder (top level; JPG, PNG, WebP, BMP, GIF) where it is: nothing

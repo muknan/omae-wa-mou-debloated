@@ -54,7 +54,7 @@ import java.util.Locale;
 public final class SettingsActivity extends Activity implements Sync.Listener {
     // the remote's palette (graphite, a touch cool); the accent only marks what's on
     static final int BG = Color.rgb(14, 15, 17), RAISED = Color.rgb(25, 26, 30), FOCUS = Color.rgb(46, 48, 54);
-    static final int FG = Color.rgb(239, 240, 242), FG2 = Color.rgb(162, 165, 173), FG3 = Color.rgb(107, 110, 118);
+    static final int FG = Color.rgb(239, 240, 242), FG2 = Color.rgb(162, 165, 173), FG3 = Color.rgb(138, 141, 149);   // 5.6:1 on the background, readable from the sofa
     static final int ACCENT = Color.rgb(179, 176, 255), HEART = Color.rgb(255, 111, 142), WARN = Color.rgb(241, 180, 91);
 
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -100,7 +100,11 @@ public final class SettingsActivity extends Activity implements Sync.Listener {
     }
 
     @Override protected void onStart() { super.onStart(); Sync.hold(this); Sync.listen(this); ui.post(tick); refresh(); }
-    @Override protected void onStop() { Sync.unlisten(this); Sync.release(); ui.removeCallbacks(tick); super.onStop(); }
+    @Override protected void onStop() {
+        Sync.unlisten(this); Sync.release(); ui.removeCallbacks(tick);
+        if (pairDialog != null && pairDialog.isShowing()) pairDialog.dismiss();   // left the screen: stop asking for codes
+        super.onStop();
+    }
     @Override public void changed() { ui.post(this::refresh); }
 
     private final Runnable tick = new Runnable() {
@@ -142,13 +146,13 @@ public final class SettingsActivity extends Activity implements Sync.Listener {
         // the same order as the PC and the remote: Keep, Previous, Pause, Next; then Favourites, playlists, Never show
         LinearLayout row1 = new LinearLayout(this), row2 = new LinearLayout(this);
         keepBtn = pill("Keep", v -> toggleKeep());
-        TextView prev = pill("Previous", v -> { ShuffleService.previous(this); toast("Going back"); });
+        TextView prev = pill("Previous", v -> { toast(ShuffleService.previous(this) ? "Going back" : "Nothing before this one"); });
         pauseBtn = pill("Pause", v -> { TvSettings s = Sync.settings(this); s.paused = !s.paused; Sync.saveSettings(this, s, true); refresh(); });
         TextView next = pill("Next", v -> { ShuffleService.skipWait(this); toast("Next one coming up"); });
         row1.addView(keepBtn); row1.addView(prev); row1.addView(pauseBtn); row1.addView(next);
         favBtn = pill("Save to Favourites", v -> toggleFav());
         TextView add = pill("Add to playlist", v -> addToPlaylist());
-        TextView hide = pill("Never show", v -> hideCurrent());
+        TextView hide = pill("Never show this one", v -> hideCurrent());
         row2.addView(favBtn); row2.addView(add); row2.addView(hide);
         row2.setPadding(0, dp(10), 0, 0);
         box.addView(row1);
@@ -250,7 +254,7 @@ public final class SettingsActivity extends Activity implements Sync.Listener {
 
         LinearLayout g4 = group(box, "Service");
         rowBelow(g4, "Address", () -> ListStore.server(this).replaceFirst("^https?://", ""), v -> editServer());
-        row(g4, "Get a fresh list now", () -> listLabel(), v -> {
+        row(g4, "Get a fresh list", () -> listLabel(), v -> {
             toast("Getting the list…");
             if (Sync.settings(this).mostfavOn()) ListStore.refreshNow(this, ListStore.MOSTFAV, r -> ui.post(this::refresh));
             ListStore.refreshNow(this, r -> ui.post(() -> { toast(r); refresh(); })); });
@@ -261,8 +265,7 @@ public final class SettingsActivity extends Activity implements Sync.Listener {
     // "Hidden wallpapers": every one hidden, as a grid to move through with the remote; OK picks one (a ring and a tick),
     // "Show again" shows the picked ones on every device again. The same grid as on the PC and in the remote.
     private void pickHidden() {
-        List<Shuffle.Item> hidden = Sync.items(this, "hidden");
-        java.util.Collections.reverse(hidden);   // newest first
+        List<Shuffle.Item> hidden = Sync.items(this, "hidden");   // newest first, as the service keeps them
         if (hidden.isEmpty()) { dialog("Hidden wallpapers").setMessage("Nothing is hidden. Never show this one puts a wallpaper here.").setPositiveButton("OK", null).show(); return; }
         Set<String> picked = new HashSet<>();
         Map<String, Bitmap> pics = new HashMap<>();
@@ -668,12 +671,12 @@ public final class SettingsActivity extends Activity implements Sync.Listener {
 
     private void refreshStatus() {
         if (status == null) return;
+        status.setTextColor(FG3);   // amber only while there's a note
         TvSettings s = Sync.settings(this);
         if (s.paused) { status.setText("Paused"); return; }
         if (!s.keep.isEmpty()) { status.setText("Keeping this wallpaper"); return; }
         JSONObject st = ShuffleService.status(this);
         if (st.has("note")) { status.setText(st.optString("note")); status.setTextColor(WARN); return; }
-        status.setTextColor(FG3);
         long next = st.optLong("next", 0), left = (next - System.currentTimeMillis()) / 1000;
         status.setText(next == 0 ? "" : left <= 0 ? "Changing…" : String.format(Locale.US, "Next in %d:%02d", left / 60, left % 60));
     }

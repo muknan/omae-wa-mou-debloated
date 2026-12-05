@@ -30,11 +30,11 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * shared playlists, what the TV shows, and commands from the remote. It works without sync as well: the settings are
  * always kept here, and sync only mirrors them.
  *
- * A background thread checks in every 30 s while the screen is on and the plugin is in use (every 3 s while a remote
- * is open), with one small request; the playlists come down only when they changed.
+ * A background thread checks in every 10 s while the screen is on and the plugin is in use (every 1.5 s while a remote
+ * is open, once a minute with no connection), with one small request; the playlists come down only when they changed.
  */
 final class Sync {
-    static final String VERSION = "1.23";
+    static final String VERSION = "1.24";
 
     // ---- settings (always local; mirrored to the service when paired)
 
@@ -60,7 +60,7 @@ final class Sync {
         synchronized (Sync.class) {
             cachedSettings = s.copy();
             SharedPreferences.Editor e = ListStore.prefs(c).edit().putString("settings_json", toJson(s).toString());
-            if (local) e.putBoolean("settings_dirty", true);
+            if (local) e.putBoolean("settings_dirty", true).putInt("settings_gen", ListStore.prefs(c).getInt("settings_gen", 0) + 1);
             e.apply();
         }
         settingsChanged(c, before, s);
@@ -233,7 +233,8 @@ final class Sync {
         String token = r.optString("token");
         if (token.isEmpty()) return false;
         ListStore.prefs(c).edit().putString("sync_token", token).putString("sync_id", r.optString("id")).putString("sync_name", r.optString("name"))
-            .putInt("doc_v", -1).putInt("cmd_seq", 0).putBoolean("settings_dirty", false).putString("st_hash", "").apply();
+            .putString("sync_server", ListStore.server(c))
+            .putInt("doc_v", -1).putInt("cmd_seq", 0).putBoolean("settings_dirty", false).remove("settings_synced").putString("st_hash", "").apply();
         Log.i(ListStore.TAG, "paired as " + r.optString("name"));
         kick(c);
         return true;
@@ -275,10 +276,8 @@ final class Sync {
     private static int users;           // the service and the settings screen each hold the loop while they're alive
     private static boolean poke;
     private static volatile boolean live, reachable = true;
-    private static volatile String lastError = "";
 
     static boolean reachable() { return reachable; }
-    static String lastError() { return lastError; }
 
     static void hold(Context context) {
         final Context c = context.getApplicationContext();
@@ -321,8 +320,6 @@ final class Sync {
         if (was || !held) Log.i(ListStore.TAG, "home screen: showing");
         if (!held) hold(c);
     }
-
-    static void serviceDown() { }   // Projectivy lets go between asks too: that says nothing about the screen
 
     private static int lastImportance;
     private static boolean onTop() {
@@ -368,9 +365,9 @@ final class Sync {
             if (due) {
                 lastCheck = System.currentTimeMillis();
                 if (paired(c) && (pm == null || pm.isInteractive())) {
-                    try { checkIn(c); reachable = true; lastError = ""; }
-                    catch (Exception e) { reachable = false; lastError = e.getMessage(); Log.w(ListStore.TAG, "sync: " + e.getMessage()); }
-                    interval = live ? 1_500 : reachable ? 10_000 : 60_000;
+                    try { checkIn(c); reachable = true; }
+                    catch (Exception e) { reachable = false; Log.w(ListStore.TAG, "sync: " + e.getMessage()); }
+                    interval = !reachable ? 60_000 : live ? 1_500 : 10_000;   // no connection: once a minute, even with a remote open
                 } else {
                     interval = 60_000;
                 }
@@ -392,10 +389,28 @@ final class Sync {
     private static void checkIn(Context c) throws Exception {
         SharedPreferences p = ListStore.prefs(c);
         if (p.getBoolean("settings_dirty", false)) {
-            String id = p.getString("sync_id", "");
-            JSONObject o = new JSONObject().put("op", "settings").put("device", id).put("patch", toJson(settings(c)));
-            call(c, "op", new JSONObject().put("ops", new JSONArray().put(o)), true);
-            p.edit().putBoolean("settings_dirty", false).putInt("doc_v", -1).apply();   // read the doc back
+            // only what changed here since the service last had it, so a change made on the PC or the remote
+            // meanwhile isn't overwritten with this TV's older value
+            int gen = p.getInt("settings_gen", 0);
+            TvSettings now = settings(c);
+            String was = p.getString("settings_synced", "");
+            List<String> changed = TvSettings.changes(now, was.isEmpty() ? null : fromJson(new JSONObject(was)).clean());
+            JSONObject full = toJson(now), patch = changed == null ? full : new JSONObject();
+            if (changed != null) for (String k : changed) {
+                if (!k.startsWith("filters.")) { patch.put(k, full.get(k)); continue; }
+                String f = k.substring(8);
+                if (!patch.has("filters")) patch.put("filters", new JSONObject());
+                patch.getJSONObject("filters").put(f, full.getJSONObject("filters").get(f));
+            }
+            if (patch.length() > 0) {
+                JSONObject o = new JSONObject().put("op", "settings").put("device", p.getString("sync_id", "")).put("patch", patch);
+                call(c, "op", new JSONObject().put("ops", new JSONArray().put(o)), true);
+            }
+            synchronized (Sync.class) {   // a change saved during the call still waits to go up
+                SharedPreferences.Editor e = p.edit().putString("settings_synced", full.toString()).putInt("doc_v", -1);   // read the doc back
+                if (p.getInt("settings_gen", 0) == gen) e.putBoolean("settings_dirty", false);
+                e.apply();
+            }
         }
         JSONObject body = new JSONObject().put("v", p.getInt("doc_v", -1)).put("cs", p.getInt("cmd_seq", 0));
         JSONObject st = ShuffleService.status(c);
@@ -429,6 +444,7 @@ final class Sync {
             if (s != null && !ListStore.prefs(c).getBoolean("settings_dirty", false)) {
                 TvSettings next = fromJson(s).clean();
                 if (!toJson(next).toString().equals(toJson(settings(c)).toString())) saveSettings(c, next, false);
+                ListStore.prefs(c).edit().putString("settings_synced", toJson(settings(c)).toString()).apply();
             }
         }
         // a playlist this TV shuffles may have changed, or a wallpaper may have been hidden
@@ -453,8 +469,21 @@ final class Sync {
     // ---- HTTP
 
     private static JSONObject call(Context c, String action, JSONObject body, boolean auth) throws Exception {
-        String token = auth ? ListStore.prefs(c).getString("sync_token", "") : null;
+        SharedPreferences p = ListStore.prefs(c);
+        String token = auth ? p.getString("sync_token", "") : null;
         if (auth && token.isEmpty()) throw new IllegalStateException("not paired");
+        if (auth) {
+            // the sign-in goes only to the address it was made with: a changed address signs this TV out (pair it again
+            // there), so its key is never sent to another server. Pairings from before 1.24 take the address they use.
+            String at = p.getString("sync_server", "");
+            if (at.isEmpty()) p.edit().putString("sync_server", ListStore.server(c)).apply();
+            else if (!at.equals(ListStore.server(c))) {
+                p.edit().remove("sync_token").remove("sync_id").remove("sync_server").remove("settings_synced").putInt("doc_v", -1).apply();
+                Log.i(ListStore.TAG, "service address changed: signed out (pair again)");
+                notifyListeners();
+                throw new IllegalStateException("The address changed: pair this TV again");
+            }
+        }
         return request(c, action, body, token);
     }
 

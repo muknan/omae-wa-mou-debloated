@@ -40,7 +40,7 @@ final class ListStore {
     static final long RETRY_AFTER_MS = 10L * 60 * 1000;          // after a failed download
     static final long HUNG_AFTER_MS = 6L * 60 * 1000;            // a download running longer than this no longer blocks new ones
 
-    /** One list: its file, its keys in the settings (prefix_time, _tried, _for, _size), and the query it's for. */
+    /** One list: its file, its keys in the settings (prefix_time, _tried, _for, _of), and the query it's for. */
     static final class Kind {
         final String file, key, name;
         final Function<TvSettings, String> query;
@@ -54,17 +54,17 @@ final class ListStore {
         private long running;                                      // when the running download started; 0 = none
         private boolean again;
         private int generation;
+        private final List<Done> waiting = new ArrayList<>();      // everyone who asked, told when the list is in
         Kind(String file, String key, String name, Function<TvSettings, String> query, boolean emptyOk) {
             this.file = file; this.key = key; this.name = name; this.query = query; this.emptyOk = emptyOk;
         }
         String forKey() { return key + "_for"; }
     }
-    // (the toplist keeps the keys it always had: list_time, list_tried, list_for, list_size)
+    // (the toplist keeps the keys it always had: list_time, list_tried, list_for)
     static final Kind TOPLIST = new Kind("pool.tsv", "list", "the list", TvSettings::listQuery, false);
     static final Kind MOSTFAV = new Kind("mostfav.tsv", "fav", "Most favourited", TvSettings::mostfavQuery, true);
 
     static SharedPreferences prefs(Context c) { return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE); }
-    static File poolFile(Context c) { return new File(c.getFilesDir(), TOPLIST.file); }
 
     /** The service's address (https://<project>.vercel.app): set on its own, or the start of the old list address. */
     static String server(Context c) {
@@ -132,22 +132,24 @@ final class ListStore {
         final int gen;
         synchronized (k.gate) {
             long now = System.currentTimeMillis();
+            if (done != null) k.waiting.add(done);   // told when it's in, even if a download already runs
             if (k.running != 0 && now - k.running < HUNG_AFTER_MS) { k.again = true; return; }
             k.running = now; k.again = false; gen = ++k.generation;
         }
         prefs(c).edit().putLong(k.key + "_tried", System.currentTimeMillis()).apply();
         new Thread(() -> {
             String result;
+            List<Done> tell;
             while (true) {
                 try { result = download(c, k, gen); }
                 catch (Exception e) { result = "couldn't get " + k.name + ": " + e.getMessage(); Log.w(TAG, result); }
                 synchronized (k.gate) {
-                    if (gen != k.generation) return;               // a newer download took over
-                    if (!k.again) { k.running = 0; break; }
+                    if (gen != k.generation) return;               // a newer download took over (and tells everyone)
+                    if (!k.again) { k.running = 0; tell = new ArrayList<>(k.waiting); k.waiting.clear(); break; }
                     k.again = false; k.running = System.currentTimeMillis();
                 }
             }
-            if (done != null) done.done(result);
+            for (Done d : tell) d.done(result);
         }, k.key + "-download").start();
     }
 
@@ -214,7 +216,7 @@ final class ListStore {
             if (!tmp.renameTo(f)) { f.delete(); if (!tmp.renameTo(f)) throw new IllegalStateException("couldn't save the list"); }
         }
         // A partial list (when nothing fuller was saved) is used, but not counted as fresh: the next try fills it in.
-        p.edit().putLong(k.key + "_time", complete ? System.currentTimeMillis() : 0).putInt(k.key + "_size", kept)
+        p.edit().putLong(k.key + "_time", complete ? System.currentTimeMillis() : 0)
             .putInt(k.key + "_of", of).putString(k.forKey(), query).apply();
         ShuffleService.poolMayHaveChanged(c);
         Sync.statusChanged(c);

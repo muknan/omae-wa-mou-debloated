@@ -61,7 +61,6 @@ public final class ShuffleService extends Service {
     static long base(Context c) { return Shuffle.base(Shuffle.split(ListStore.prefs(c).getString("gaps", ""))); }
 
     @Override public void onCreate() { super.onCreate(); boundAt = System.currentTimeMillis(); Sync.serviceUp(this); }
-    @Override public void onDestroy() { Sync.serviceDown(); super.onDestroy(); }
     @Override public IBinder onBind(Intent intent) { return binder; }
 
     // ---- what to show
@@ -216,8 +215,8 @@ public final class ShuffleService extends Service {
         return seed;
     }
 
-    /** Back to the one before (out of this round again, as on the PC). */
-    static synchronized void previous(Context c) {
+    /** Back to the one before (out of this round again, as on the PC). False when there is none. */
+    static synchronized boolean previous(Context c) {
         SharedPreferences p = ListStore.prefs(c);
         try {
             JSONArray recent = new JSONArray(p.getString("recent_json", "[]"));
@@ -225,7 +224,7 @@ public final class ShuffleService extends Service {
             Set<String> hidden = Sync.hiddenIds(c);
             int at = 0;
             while (at < recent.length() && hidden.contains(recent.getJSONObject(at).optString("id"))) at++;
-            if (at >= recent.length()) return;
+            if (at >= recent.length()) return false;
             JSONObject prev = recent.getJSONObject(at);
             JSONArray rest = new JSONArray();
             for (int i = at + 1; i < recent.length(); i++) rest.put(recent.get(i));
@@ -236,8 +235,9 @@ public final class ShuffleService extends Service {
             p.edit().putString("round", String.join(",", round)).putString("history", String.join(",", history))
                 .putInt("shown", Math.max(0, p.getInt("shown", 1) - 1)).putString("recent_json", rest.toString())
                 .putString("current_json", "").putString("pending_json", prev.toString()).apply();
-        } catch (Exception e) { Log.w(ListStore.TAG, "previous failed: " + e); return; }
+        } catch (Exception e) { Log.w(ListStore.TAG, "previous failed: " + e); return false; }
         askUntilChanged(c);
+        return true;
     }
 
     /** This wallpaper, now ("Show on TV" from the remote or the PC). */

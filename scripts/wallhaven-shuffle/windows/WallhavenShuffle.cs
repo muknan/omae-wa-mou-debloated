@@ -23,7 +23,7 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("Wallhaven Shuffle")]
 [assembly: System.Reflection.AssemblyProduct("Wallhaven Shuffle")]
-[assembly: System.Reflection.AssemblyVersion("2.12.0.0")]
+[assembly: System.Reflection.AssemblyVersion("2.13.0.0")]
 
 namespace WallhavenShuffle
 {
@@ -149,9 +149,11 @@ namespace WallhavenShuffle
         struct SHFILEOPSTRUCT { public IntPtr hwnd; public uint wFunc; public string pFrom, pTo; public ushort fFlags; public bool fAnyOperationsAborted; public IntPtr hNameMappings; public string lpszProgressTitle; }
         [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern int SHFileOperation(ref SHFILEOPSTRUCT op);
 
-        // Moves a file or folder to the Recycle Bin, without asking or showing progress. False if it couldn't.
+        // Moves a file or folder to the Recycle Bin, without asking or showing progress. False if it couldn't, and on a
+        // drive with no Recycle Bin (a network share, a USB stick), where Windows would delete it for good instead.
         public static bool Recycle(string path)
         {
+            if (!HasRecycleBin(path)) return false;
             var op = new SHFILEOPSTRUCT
             {
                 wFunc = 3,                                   // FO_DELETE
@@ -159,6 +161,17 @@ namespace WallhavenShuffle
                 fFlags = 0x0040 | 0x0010 | 0x0004 | 0x0400   // FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI
             };
             return SHFileOperation(ref op) == 0 && !op.fAnyOperationsAborted && !File.Exists(path) && !Directory.Exists(path);
+        }
+
+        public static bool HasRecycleBin(string path)
+        {
+            try
+            {
+                string full = Path.GetFullPath(path);
+                if (full.StartsWith(@"\\")) return false;
+                return new DriveInfo(Path.GetPathRoot(full)).DriveType == DriveType.Fixed;
+            }
+            catch (Exception) { return false; }
         }
 
         // ---- copying a bitmap to a window with its alpha channel (GDI drawing would wipe it)
@@ -455,7 +468,7 @@ namespace WallhavenShuffle
             Chevron = "", More = "", Restore = "", Edit = "", View = "",
             Pin = "", PinFill = "", Add = "", Library = "", FolderOpen = "",
             NewFolder = "", Rename = "", Delete = "", Shuffle = "", Globe = "", Pictures = "",
-            Check = "", Phone = "", Sync = "", Send = "", Filter = "", Key = "", Star = "\uE734", Clock = "", ChevronRight = "";
+            Check = "", Phone = "", Sync = "", Send = "", Key = "", Undo = "\uE7A7", ChevronRight = "";
     }
 
     // ==================================================================================================== data
@@ -898,6 +911,7 @@ namespace WallhavenShuffle
             tray.Icon = Native.SmallAppIcon();
             tray.ContextMenuStrip = BuildMenu();
             tray.MouseDoubleClick += (s, e) => { if (e.Button == MouseButtons.Left) Next("double-click"); }; // the window: right-click menu
+            ShowAgain = w => ShowWall(w, -1);
             tray.Visible = true;
 
             clock.Interval = 1000;
@@ -965,10 +979,11 @@ namespace WallhavenShuffle
         {
             var pool = Pool();
             if (pool.Count == 0) return "";
-            if (current == null) return pool.Count.ToString("N0") + " wallpapers";
+            string how = pool.Count.ToString("N0") + (pool.Count == 1 ? " wallpaper" : " wallpapers");
+            if (current == null) return how;
             int n = rot.Counter(current.Id, new HashSet<string>(pool.Select(w => w.Id)));
             // 0: not counted in this round (a mix just changed, or from before): just how many there are
-            return n > 0 ? string.Format("{0:N0} of {1:N0}", n, pool.Count) : pool.Count.ToString("N0") + " wallpapers";
+            return n > 0 ? string.Format("{0:N0} of {1:N0}", n, pool.Count) : how;
         }
 
         void Changed() { UpdateTooltip(); if (StateChanged != null) StateChanged(this, EventArgs.Empty); }
@@ -981,17 +996,30 @@ namespace WallhavenShuffle
         {
             base.OnHandleCreated(e);
             const uint mods = 0x0001 | 0x0002 | 0x0004 | 0x4000; // Alt + Ctrl + Shift, no auto-repeat
-            var keys = new[] { 0x27u, 0x25u, 0x46u, 0x50u, 0x4Bu };   // Right: next, Left: previous, F: favourite, P: pause, K: keep
-            var names = new[] { "→", "←", "F", "P", "K" };
-            for (int i = 0; i < keys.Length; i++)
-                if (!Native.RegisterHotKey(Handle, i + 1, mods, keys[i])) Log("Ctrl+Alt+Shift+" + names[i] + " is taken by another app");
+            for (int i = 0; i < HotkeyKeys.Length; i++)
+                if (!Native.RegisterHotKey(Handle, i + 1, mods, HotkeyKeys[i])) Log("Ctrl+Alt+Shift+" + HotkeyNames[i] + " is taken by another app");
+        }
+
+        // Ctrl+Alt+Shift + Right: next, Left: previous, F: favourite, P: pause, K: keep, H: never show this one (hide),
+        // Z: show the last hidden one again.
+        static readonly uint[] HotkeyKeys = { 0x27u, 0x25u, 0x46u, 0x50u, 0x4Bu, 0x48u, 0x5Au };
+        static readonly string[] HotkeyNames = { "→", "←", "F", "P", "K", "H", "Z" };
+
+        // The hotkeys' actions, by their number (1 = the first above); also the flyout's own keys.
+        public void Hotkey(int n)
+        {
+            switch (n)
+            {
+                case 1: Next("hotkey"); break; case 2: Previous(); break; case 3: Favourite(); break;
+                case 4: TogglePause(); break; case 5: ToggleKeep(); break; case 6: Block(); break; case 7: UndoHide(); break;
+            }
         }
 
         protected override void WndProc(ref Message m)
         {
             if (m.Msg == Native.WM_HOTKEY)
             {
-                switch (m.WParam.ToInt32()) { case 1: Next("hotkey"); break; case 2: Previous(); break; case 3: Favourite(); break; case 4: TogglePause(); break; case 5: ToggleKeep(); break; }
+                Hotkey(m.WParam.ToInt32());
                 return;
             }
             if (m.Msg == Native.ShowWindowMessage && Native.ShowWindowMessage != 0) { ShowMainWindow(); return; }
@@ -1350,8 +1378,9 @@ namespace WallhavenShuffle
             if (mostFavChanged) ApplyMostFav(f.MostFav);
             if (sortChanged) ApplySort(f.Sort);
             if (f.SyncKey.Length > 0 && !Paired) { settings.SyncKey = f.SyncKey; KickSync(); }
-            settings.CacheLimitGB = f.CacheLimitGB; settings.LockScreen = f.LockScreen; // CacheDir: takes effect on restart
-            settings.PlaylistsDir = f.PlaylistsDir;
+            settings.CacheLimitGB = f.CacheLimitGB; settings.LockScreen = f.LockScreen;
+            settings.CacheDir = f.CacheDir; settings.FavouritesDir = f.FavouritesDir;   // these two take effect on restart (kept, so a save doesn't undo them)
+            settings.PlaylistsDir = f.PlaylistsDir; settings.LastPlaylist = f.LastPlaylist;
             settings.KeepId = f.KeepId == "" || (current != null && f.KeepId == current.Id) ? f.KeepId : settings.KeepId;   // only the one on screen can be kept
             Log("settings.ini edited");
             var known = f.Sources.Where(k => k == "toplist" || k == "fav" || doc.Find(k) != null || (k.StartsWith("folder:") && folders.Contains(k.Substring(7)))).ToList();
@@ -1713,8 +1742,9 @@ namespace WallhavenShuffle
         }
 
         // Originals are kept, so a wallpaper is downloaded once and later rounds cost nothing. Removed: wallpapers that
-        // have left the list (older than the range, or taken off Wallhaven), but only when that list was read in full;
-        // over the size limit, wallpapers already shown this round go first. Never touched: the current one (Windows
+        // have left the list (older than the range, or taken off Wallhaven) for two weeks, and only when that list was
+        // read in full (a filter tried and changed back costs no downloads); over the size limit, ones no longer listed
+        // go first, then ones already shown this round. Never touched: the current one (Windows
         // reads it again, e.g. when Explorer restarts), the next one, and recent history for "Previous".
         void Housekeep(HashSet<string> protect, HashSet<string> inList, bool complete, HashSet<string> shown, long limit)
         {
@@ -1728,13 +1758,15 @@ namespace WallhavenShuffle
                     string id = Path.GetFileNameWithoutExtension(f.Name);
                     if (f.Extension == ".part") { if (f.LastWriteTime < DateTime.Now.AddHours(-1)) TryDelete(f); continue; }
                     if (!Wall.IsCacheFile(f.Name)) continue;   // not one of ours: never touched, not counted
-                    if (!protect.Contains(id) && complete && inList.Count > 0 && !inList.Contains(id)) { TryDelete(f); gone++; continue; }
+                    bool unlisted = !protect.Contains(id) && complete && inList.Count > 0 && !inList.Contains(id);
+                    if (unlisted && f.LastWriteTime < DateTime.Now - UnlistedGrace) { TryDelete(f); gone++; continue; }
                     total += f.Length;
                     if (!protect.Contains(id)) keep.Add(f);
                 }
                 int trimmed = 0;
+                Func<FileInfo, int> order = f => { string id = Path.GetFileNameWithoutExtension(f.Name); return complete && inList.Count > 0 && !inList.Contains(id) ? 0 : shown.Contains(id) ? 1 : 2; };
                 if (total > limit)
-                    foreach (var f in keep.OrderBy(f => shown.Contains(Path.GetFileNameWithoutExtension(f.Name)) ? 0 : 1).ThenBy(f => f.LastAccessTime))
+                    foreach (var f in keep.OrderBy(order).ThenBy(f => f.LastAccessTime))
                     {
                         if (total <= limit * 9 / 10) break;
                         total -= f.Length; TryDelete(f); trimmed++;
@@ -1742,6 +1774,8 @@ namespace WallhavenShuffle
                 if (gone > 0 || trimmed > 0) Log("cache: removed " + gone + " no longer listed, " + trimmed + " over the size limit; " + (total >> 20) + " MB kept");
             }
         }
+
+        static readonly TimeSpan UnlistedGrace = TimeSpan.FromDays(14);
 
         static void TryDelete(FileInfo f) { try { f.Delete(); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
 
@@ -1999,7 +2033,7 @@ namespace WallhavenShuffle
             SystemEvents.SessionSwitch -= OnSessionSwitch;
             SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
             SystemEvents.PowerModeChanged -= OnPowerModeChanged;
-            for (int i = 1; i <= 5; i++) Native.UnregisterHotKey(Handle, i);
+            for (int i = 1; i <= HotkeyKeys.Length; i++) Native.UnregisterHotKey(Handle, i);
             if (syncTimer != null) syncTimer.Dispose();
             SaveLibrary();
             tray.Visible = false;
@@ -2025,7 +2059,7 @@ namespace WallhavenShuffle
             }
         }
 
-        static WebClient NewClient(int timeout, int readWrite)
+        internal static WebClient NewClient(int timeout, int readWrite)
         {
             var wc = new TimedClient(timeout, readWrite);
             wc.Headers[HttpRequestHeader.UserAgent] = SyncClient.UserAgent;
@@ -2114,7 +2148,7 @@ namespace WallhavenShuffle
         readonly FluentMenu moreMenu = new FluentMenu();
         bool addMenuOpen;
         readonly Size size;
-        ToolStripMenuItem hideItem, openItem, unhideItem, showItem, showOnItem;
+        ToolStripMenuItem hideItem, undoHideItem, openItem, unhideItem, showItem, showOnItem;
         string shownFile;
 
         public MainWindow(TrayApp owner)
@@ -2151,6 +2185,10 @@ namespace WallhavenShuffle
 
             Controls.AddRange(new Control[] { preview, status, card });
             Controls.AddRange(transport);
+            // Tab goes the way the eye does: the picture, the buttons left to right, then the settings (set here, not by
+            // the order they're added in: adding the card last left it unpainted)
+            int tab = 0;
+            foreach (var c in new Control[] { preview, status }.Concat(transport).Concat(new Control[] { card })) c.TabIndex = tab++;
             Scale(new SizeF(Theme.Scale, Theme.Scale));
             size = new Size((int)Math.Round(W * Theme.Scale), (int)Math.Round(y * Theme.Scale));
             Size = size;
@@ -2161,6 +2199,7 @@ namespace WallhavenShuffle
             showItem = moreMenu.Add("Show in folder", Glyphs.FolderOpen, delegate { app.ShowInFolder(); });
             openItem = moreMenu.Add("Open on Wallhaven", Glyphs.Open, delegate { app.OpenOnWallhaven(); });
             hideItem = moreMenu.Add("Never show this one", Glyphs.Hide, delegate { app.Block(); });
+            undoHideItem = moreMenu.Add("Show the last hidden one again", Glyphs.Undo, delegate { app.UndoHide(); });
             moreMenu.AddSeparator();
             moreMenu.AddSubmenu("Playlists", Glyphs.Library, FillPlaylistsMenu);
             unhideItem = moreMenu.Add("Hidden wallpapers…", Glyphs.View, delegate { app.HiddenDialogFor(this); });
@@ -2171,6 +2210,7 @@ namespace WallhavenShuffle
             {
                 var w = app.Current;
                 hideItem.Enabled = w != null;
+                undoHideItem.Visible = app.CanUndoHide;   // only right after a hide here, like an Undo
                 showOnItem.Visible = app.Paired && app.OtherDevices().Count > 0;
                 showOnItem.Enabled = w != null && w.WallhavenId != null;
                 openItem.Enabled = w != null && w.Page != null;
@@ -2329,6 +2369,9 @@ namespace WallhavenShuffle
 
         public void ApplyTheme()
         {
+            // transparency turned on while the flyout exists: it needs the acrylic now (made without it, a black
+            // client would show as plain black)
+            if (Theme.Glass && IsHandleCreated && !Native.Acrylic(Handle)) { Theme.Glass = false; Theme.NoAcrylic = true; }
             BackColor = Theme.Glass ? Color.Black : Theme.Bg; // black client = see-through to the acrylic
             ForeColor = Theme.Text;
             if (IsHandleCreated) Native.StyleFlyout(Handle, Theme.Dark, Theme.FlyoutBorder);
@@ -2374,7 +2417,7 @@ namespace WallhavenShuffle
             bool inLast = app.InLastPlaylist;
             addBtn.Glyph = inLast ? Glyphs.Check : Glyphs.Add;
             addBtn.Active = inLast;
-            tips.SetToolTip(addBtn, last == null ? "Add to a playlist" : (inLast ? "Remove from " : "Add to ") + last.Name + "  (right-click: another playlist)");
+            tips.SetToolTip(addBtn, last == null ? "Add to playlist" : (inLast ? "Remove from " : "Add to ") + last.Name + "  (right-click: another playlist)");
             Tick();
             string file = app.CurrentFile;
             if ((picture || Visible) && (force || file != shownFile))
@@ -2408,8 +2451,14 @@ namespace WallhavenShuffle
             switch (keyData)
             {
                 case Keys.Escape: Hide(); return true;
-                case Keys.Right: app.Next("window"); return true;   // the same keys as the hotkeys, without Ctrl+Alt+Shift
+                // the same keys as the hotkeys, without Ctrl+Alt+Shift (Delete hides too)
+                case Keys.Right: app.Next("window"); return true;
                 case Keys.Left: app.Previous(); return true;
+                case Keys.F: app.Hotkey(3); return true;
+                case Keys.P: app.Hotkey(4); return true;
+                case Keys.K: app.Hotkey(5); return true;
+                case Keys.H: case Keys.Delete: app.Hotkey(6); return true;
+                case Keys.Z: case Keys.Control | Keys.Z: app.Hotkey(7); return true;
             }
             return base.ProcessCmdKey(ref msg, keyData);
         }
@@ -2469,7 +2518,8 @@ namespace WallhavenShuffle
         protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
         protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
         protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
-        protected override void OnKeyDown(KeyEventArgs e) { if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) OnClick(EventArgs.Empty); base.OnKeyDown(e); }
+        // Space and Enter click, unless a control handled them already (a tile's Space, a menu button's Enter): once.
+        protected override void OnKeyDown(KeyEventArgs e) { if (!e.Handled && (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter)) { OnClick(EventArgs.Empty); e.Handled = true; } base.OnKeyDown(e); }
 
         protected void FocusRing(Graphics g, RectangleF r, float radius)
         {
@@ -2771,7 +2821,6 @@ namespace WallhavenShuffle
             int tw = (w - 2 * pad - (cols - 1) * gap) / cols, th = tw * 9 / 16;
             int rows = (hidden.Count + cols - 1) / cols, gridH = Math.Max(0, rows * (th + gap) - gap);
             var grid = new Panel { Bounds = new Rectangle(pad, y, w - 2 * pad + (gridH > k(380) ? SystemInformation.VerticalScrollBarWidth : 0), Math.Min(gridH, k(380))), AutoScroll = true, BackColor = Theme.Bg };
-            if (gridH > k(380)) Width += 0;
             for (int i = 0; i < hidden.Count; i++)
             {
                 var t = new HiddenTile(hidden[i]) { Bounds = new Rectangle((i % cols) * (tw + gap), (i / cols) * (th + gap), tw, th), TabIndex = i };
@@ -2819,7 +2868,7 @@ namespace WallhavenShuffle
                         byte[] bytes = null;
                         if (tile.One.File != null) bytes = File.ReadAllBytes(tile.One.File);
                         else if (tile.One.Thumb != null)
-                            using (var web = new WebClient()) { web.Headers[HttpRequestHeader.UserAgent] = SyncClient.UserAgent; bytes = web.DownloadData(tile.One.Thumb); }
+                            using (var web = TrayApp.NewClient(15000, 15000)) bytes = web.DownloadData(tile.One.Thumb);   // a stalled thumbnail gives up instead of holding a thread
                         if (bytes != null)
                             using (var ms = new MemoryStream(bytes))
                             using (var img = Image.FromStream(ms))
@@ -3146,7 +3195,7 @@ namespace WallhavenShuffle
                         }
                         catch (SyncError ex)
                         {
-                            if (ex.Status == 404) continue;   // the code ran out: a new one
+                            if (ex.Status == 404) { Thread.Sleep(1000); continue; }   // the code ran out: a new one (not in a tight loop if the service keeps saying 404)
                             ui(delegate { d.body.Text = ex.Message; });
                             Thread.Sleep(10000);
                         }
@@ -3210,8 +3259,9 @@ namespace WallhavenShuffle
         public ToolStripMenuItem Add(string text, string glyph, EventHandler click)
         {
             // The action runs once the menu has closed, queued on the app's UI thread, not on the menu: a menu that's
-            // disposed as it closes (the window's + menu was) would otherwise drop it, and the click did nothing.
-            var ui = SynchronizationContext.Current;
+            // disposed as it closes (the window's + menu was) would otherwise drop it, and the click did nothing. Only
+            // the WinForms one: .NET's plain context posts to a pool thread, which ran clicks beside the UI thread.
+            var ui = SynchronizationContext.Current as WindowsFormsSynchronizationContext;
             var i = new ToolStripMenuItem(text, null, (s, e) => { if (ui != null) ui.Post(_ => click(s, e), null); else click(s, e); }) { Padding = Px(8, 9, 28, 9), Tag = glyph };
             Items.Add(i);
             return i;

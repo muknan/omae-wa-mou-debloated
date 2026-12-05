@@ -207,6 +207,15 @@ namespace WallhavenShuffle
                 app.TogglePlaylist(alpha);
                 string inAlpha = Path.Combine(pl, "Alpha", "abc123.jpg");
                 Ok(File.Exists(inAlpha) && Links(inAlpha) >= 2 && d.Find(alpha.Key).Has("abc123") && app.InPlaylist(alpha, app.Current), "added: a link in its folder and in the playlist");
+                {
+                    string blocked = Path.Combine(dir, "not-a-folder"); File.WriteAllText(blocked, "x");   // its folder can't be made
+                    Call(app, "Change", D("op", "create", "id", "p_broken01", "name", "Broken"));
+                    var broken = new TrayApp.SourceInfo { Key = "p_broken01", Name = "Broken", Folder = blocked, Own = true };
+                    int queued = ((List<Dictionary<string, object>>)GetF(app, "outbox")).Count;
+                    app.TogglePlaylist(broken);
+                    Ok(!d.Find("p_broken01").Has("abc123") && ((List<Dictionary<string, object>>)GetF(app, "outbox")).Count == queued, "an add that failed (its folder couldn't be made) isn't recorded or sent");
+                    Call(app, "Change", D("op", "delete", "pl", "p_broken01"));
+                }
                 app.Favourite();
                 Ok(File.Exists(Path.Combine(favs, "abc123.jpg")) && app.IsFavourite && d.Find("fav").Has("abc123"), "favourite: linked into the (test) Favourites folder and the playlist");
                 app.Favourite();
@@ -232,6 +241,29 @@ namespace WallhavenShuffle
                 Ok(d.Hidden.Contains("abc123") && app.HiddenCount == 4, "Never show this one: into Hidden (" + app.HiddenCount + " hidden)");
                 app.UnhideAll();
                 Ok(app.HiddenCount == 0 && d.Hidden.Count == 0, "show them all again");
+
+                // Ctrl+Alt+Shift+H (and H / Delete in the window) hides the one on screen, with no notice; Ctrl+Alt+Shift+Z
+                // brings back the last one hidden, then the one before it
+                {
+                    var again = new List<Wall>();
+                    app.ShowAgain = w => again.Add(w);
+                    var walls = (List<Wall>)GetF(app, "walls");
+                    var abc = walls.First(x => x.Id == "abc123");
+                    var def = walls.First(x => x.Id == "def456");
+                    Ok(!app.CanUndoHide, "nothing to bring back before a hide");
+                    SetF(app, "current", abc); app.Hotkey(6);
+                    SetF(app, "current", def); app.Hotkey(6);
+                    Ok(d.Hidden.Contains("abc123") && d.Hidden.Contains("def456") && app.CanUndoHide, "Ctrl+Alt+Shift+H hides the one on screen, twice in a row");
+                    app.Hotkey(7);
+                    Ok(!d.Hidden.Contains("def456") && d.Hidden.Contains("abc123") && again.SequenceEqual(new[] { def }), "Ctrl+Alt+Shift+Z: the last one hidden is back on screen");
+                    app.Hotkey(7);
+                    Ok(!d.Hidden.Contains("abc123") && again.SequenceEqual(new[] { def, abc }) && !app.CanUndoHide, "pressed again: the one hidden before it");
+                    app.Hotkey(7);
+                    Ok(again.Count == 2, "nothing left to bring back: nothing happens");
+                    SetF(app, "current", abc); app.Hotkey(6);
+                    app.UnhideAll();
+                    Ok(!app.CanUndoHide, "shown again another way (the grid): no undo offered for it");
+                }
                 SetF(app, "busy", false);
 
                 // Never show while going back (a change under way, so nothing is shown here): gone from the history,
@@ -301,6 +333,9 @@ namespace WallhavenShuffle
                 found.Clear();
                 Call(app, "ReconcileFolders", snap, names, files, meta, pl, favs, found);
                 Ok(found.Count == 0, "a third pass finds nothing to do");
+                var allNames = new Dictionary<string, string>(names);
+                Call(app, "ReconcileFolders", new SyncDoc(), allNames, new Dictionary<string, HashSet<string>>(files), meta, pl, favs, new List<Dictionary<string, object>>());
+                Ok(names.Count >= 2 && names.Values.All(n => Directory.Exists(Path.Combine(pl, n))), "the service answering with no playlists at all: every folder stays (" + names.Count + ")");
 
                 // ---------------------------------------------------------------- signing in: merged with the service's playlists
                 SetF(app, "folderNames", names); SetF(app, "folderFiles", files);
@@ -326,13 +361,37 @@ namespace WallhavenShuffle
                 var rs = new DeviceSettings { Sources = new List<string> { "fav", "p_gone00" }, Every = 30, Paused = true };
                 rs.Filters.Quality = "8k"; rs.Filters.Topic = "space";
                 remoteDoc.Devices["pcid000001"] = D("name", "Work laptop", "kind", "pc", "settings", rs.ToDict());
-                Call(app, "AfterPoll", D("v", 7, "cs", 3, "doc", Json.Parse(Json.Write(remoteDoc.ToDict()))), 0, false, "h");
+                Call(app, "AfterPoll", D("v", 7, "cs", 3, "doc", Json.Parse(Json.Write(remoteDoc.ToDict()))), 0, null, 0, "h");
                 Ok(s.Filters.Quality == "8k" && s.Filters.Topic == "space" && s.IntervalSeconds == 1800, "filters and interval from the remote");
                 Ok(s.Sources.SequenceEqual(new[] { "fav" }), "sources from the remote (an unknown playlist dropped): " + string.Join(",", s.Sources));
                 Ok(app.SyncName == "Work laptop" && (int)GetF(app, "syncV") == 7 && (int)GetF(app, "cmdSeq") == 3, "the name, version and command number taken");
                 SetF(app, "nextListRefresh", DateTime.Now.AddHours(1));
-                Call(app, "AfterPoll", D("cs", 4, "cmds", new object[] { D("type", "refresh", "seq", 4) }), 0, false, "h");
+                Call(app, "AfterPoll", D("cs", 4, "cmds", new object[] { D("type", "refresh", "seq", 4) }), 0, null, 0, "h");
                 Ok((DateTime)GetF(app, "nextListRefresh") == DateTime.MinValue, "the refresh command asks for a fresh list");
+
+                // a change here sends only what changed, so the TV's or the remote's changes meanwhile aren't overwritten
+                s.Filters.Topic = "forest"; Call(app, "MarkSettingsDirty");
+                var pargs = new object[] { null, 0 };
+                var patch = (Dictionary<string, object>)app.GetType().GetMethod("SettingsPatch", All).Invoke(app, pargs);
+                Ok(patch != null && patch.Count == 1 && ((Dictionary<string, object>)patch["filters"]).Keys.SequenceEqual(new[] { "q" }), "only the changed filter goes up: " + (patch == null ? "nothing" : Json.Write(patch)));
+                s.Paused = false; Call(app, "MarkSettingsDirty");   // changed again while that check-in was on its way
+                Call(app, "AfterPoll", D("cs", 4), 0, pargs[0], pargs[1], "h");
+                Ok((bool)GetF(app, "settingsDirty"), "a change made during a check-in still waits to be sent");
+                pargs = new object[] { null, 0 };
+                patch = (Dictionary<string, object>)app.GetType().GetMethod("SettingsPatch", All).Invoke(app, pargs);
+                Ok(patch != null && patch.Keys.SequenceEqual(new[] { "paused" }), "... and then goes up alone: " + (patch == null ? "nothing" : Json.Write(patch)));
+                Call(app, "AfterPoll", D("cs", 4), 0, pargs[0], pargs[1], "h");
+                Ok(!(bool)GetF(app, "settingsDirty"), "sent: nothing waits");
+                s.Filters.Topic = "space"; s.Paused = true;   // as the remote set them, for the checks below
+
+                // a custom interval (90 s, from settings.ini) isn't reset when another device changes something else
+                s.IntervalSeconds = 90;
+                var sd = ((DeviceSettings)Call(app, "LocalDeviceSettings")).ToDict();
+                ((Dictionary<string, object>)sd["filters"])["q"] = "ocean";
+                remoteDoc.Devices["pcid000001"] = D("name", "Work laptop", "kind", "pc", "settings", sd);
+                Call(app, "AfterPoll", D("v", 8, "cs", 4, "doc", Json.Parse(Json.Write(remoteDoc.ToDict()))), 0, null, 0, "h");
+                Ok(s.Filters.Topic == "ocean" && s.IntervalSeconds == 90, "a topic changed elsewhere keeps this PC's 90 s (" + s.IntervalSeconds + " s, " + s.Filters.Topic + ")");
+                s.Filters.Topic = "space"; s.IntervalSeconds = 1800;
                 Call(app, "SignedOut", "test");
                 Ok(!app.Paired && ((List<Dictionary<string, object>>)GetF(app, "outbox")).Count == 0 && merged.Own.Any(), "signed out: keeps its playlists");
 
@@ -355,6 +414,53 @@ namespace WallhavenShuffle
                 var back = Settings.Load();
                 Ok(back.KeepId == @"C:\x\y.jpg" && back.Filters.Quality == "8k" && back.Filters.Topic == "space" && back.Server == "https://example.invalid" && back.Sources.SequenceEqual(new[] { "fav" }), "settings.ini keeps the new settings");
                 s.KeepId = ""; s.Save();
+
+                // no Recycle Bin (a network share): nothing is deleted for good
+                Ok(!Native.HasRecycleBin(@"\\nas\share\Wallpapers") && !(bool)typeof(Native).GetMethod("Recycle").Invoke(null, new object[] { @"\\nas\share\Wallpapers\x.jpg" }), "a network share has no Recycle Bin: left alone");
+                Ok(Native.HasRecycleBin(dir), "a folder on a fixed drive has one");
+
+                Ok(SyncClient.UserAgent.EndsWith("/" + typeof(SyncClient).Assembly.GetName().Version.ToString(2)), "one version everywhere: " + SyncClient.UserAgent);
+
+                // Tab in the flyout goes the way it reads: the picture, the buttons left to right, then the settings
+                using (var mw = new MainWindow(app))
+                {
+                    var order = new List<string>();
+                    Control at = null;
+                    for (int i = 0; i < 20; i++) { at = mw.GetNextControl(at, true); if (at == null) break; order.Add(at.GetType().Name + "@" + at.Left); }
+                    var btns = mw.Controls.OfType<RoundButton>().OrderBy(ctl => ctl.TabIndex).Select(ctl => ctl.Left).ToList();
+                    Ok(btns.Count == 7 && btns.SequenceEqual(btns.OrderBy(x => x)) && mw.Controls.Cast<Control>().OrderBy(ctl => ctl.TabIndex).Last() is Card, "Tab: the buttons left to right, then the settings: " + string.Join(", ", order));
+                }
+
+                // Space on a hidden tile picks it once (the base control clicked it a second time: picked, then not)
+                using (var tile = new HiddenTile(new TrayApp.HiddenOne { Id = "abc123" }))
+                {
+                    int clicks = 0; tile.Click += delegate { clicks++; };
+                    tile.GetType().GetMethod("OnKeyDown", All).Invoke(tile, new object[] { new KeyEventArgs(Keys.Space) });
+                    Ok(clicks == 1, "Space on a hidden tile clicks it once (" + clicks + ")");
+                }
+
+                // the cache: a wallpaper that left the list stays two weeks (a filter tried and changed back costs nothing)
+                {
+                    string cd = Path.Combine(dir, "hk-cache"); Directory.CreateDirectory(cd);
+                    string oldCache = (string)GetF(app, "cacheDir"); SetF(app, "cacheDir", cd);
+                    Action<string, int> put = (id, days) => { string p = Path.Combine(cd, id + ".jpg"); File.WriteAllBytes(p, new byte[1000]); File.SetLastWriteTime(p, DateTime.Now.AddDays(-days)); };
+                    put("aaa111", 1); put("bbb222", 30); put("ccc333", 1);
+                    Call(app, "Housekeep", new HashSet<string>(), new HashSet<string> { "ccc333" }, true, new HashSet<string>(), 1L << 30);
+                    Ok(File.Exists(Path.Combine(cd, "aaa111.jpg")) && !File.Exists(Path.Combine(cd, "bbb222.jpg")) && File.Exists(Path.Combine(cd, "ccc333.jpg")), "unlisted for a day: kept; for a month: removed; listed: kept");
+                    Call(app, "Housekeep", new HashSet<string>(), new HashSet<string> { "ccc333" }, true, new HashSet<string> { "ccc333" }, 1500L);
+                    Ok(!File.Exists(Path.Combine(cd, "aaa111.jpg")) && File.Exists(Path.Combine(cd, "ccc333.jpg")), "over the size limit, the unlisted one goes first (even before one already shown)");
+                    SetF(app, "cacheDir", oldCache);
+                }
+
+                // settings.ini edited in Notepad: every line is taken, so the next save doesn't write the old ones back
+                var ed = Settings.Load();
+                ed.CacheDir = @"D:\WallCache"; ed.FavouritesDir = "Favs2"; ed.LastPlaylist = "p_edited"; ed.Save();
+                File.SetLastWriteTimeUtc(Settings.FilePath, DateTime.UtcNow.AddSeconds(5));
+                Call(app, "ReloadIfEdited");
+                s.Save();
+                var kept = Settings.Load();
+                Ok(kept.CacheDir == @"D:\WallCache" && kept.FavouritesDir == "Favs2" && kept.LastPlaylist == "p_edited", "edits to the cache and favourites folders and the last playlist survive the next save: " + kept.CacheDir + " | " + kept.FavouritesDir + " | " + kept.LastPlaylist);
+                s.CacheDir = ""; s.FavouritesDir = ""; s.LastPlaylist = ""; s.Save();
 
                 // Wallhaven ▸ (sorted as the toplist): Sort by, Period, Popularity, then the shared filters
                 Func<string> topLevel = () =>
@@ -529,7 +635,22 @@ namespace WallhavenShuffle
                 for (int k = 0; k < 40; k++) { Application.DoEvents(); System.Threading.Thread.Sleep(5); }
                 Ok(choice != null && ran, "a choice in a submenu of such a menu runs too (the window's Wallhaven, Change every)");
                 host.Dispose();
-            }            Console.WriteLine(fails == 0 ? "ALL PASSED (" + passes + ")" : fails + " FAILED, " + passes + " passed");
+            }
+            // A menu built while .NET's plain context is current (it posts to a pool thread) still runs its clicks on
+            // the UI thread: they ran beside it and raced the settings it was saving ("Shuffled is saved" failed 1 in 5).
+            {
+                var was = System.Threading.SynchronizationContext.Current;
+                var menu = new FluentMenu();   // a new control puts WinForms' context back, so the plain one comes after it
+                System.Threading.SynchronizationContext.SetSynchronizationContext(new System.Threading.SynchronizationContext());
+                int ui = System.Threading.Thread.CurrentThread.ManagedThreadId, ranOn = 0;
+                var mi = menu.Add("Shuffled", null, delegate { ranOn = System.Threading.Thread.CurrentThread.ManagedThreadId; });
+                mi.PerformClick();
+                for (int k = 0; k < 40 && ranOn == 0; k++) { Application.DoEvents(); System.Threading.Thread.Sleep(5); }
+                Ok(ranOn == ui, "a click runs on the UI thread even under .NET's plain context (ran on " + (ranOn == 0 ? "none" : ranOn == ui ? "the UI thread" : "a pool thread") + ")");
+                menu.Dispose();
+                System.Threading.SynchronizationContext.SetSynchronizationContext(was);
+            }
+            Console.WriteLine(fails == 0 ? "ALL PASSED (" + passes + ")" : fails + " FAILED, " + passes + " passed");
             return fails;
         }
     }

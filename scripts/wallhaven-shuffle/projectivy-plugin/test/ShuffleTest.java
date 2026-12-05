@@ -156,6 +156,14 @@ public class ShuffleTest {
         for (int i = 0; i < 20; i++) firsts.add(new Shuffle(List.of(), List.of(), new Random(i + 1)).next(ranked, false).id);
         check("shuffled picks vary", firsts.size() > 2, firsts);
 
+        // Settings sent to the service: only what changed, so another device's change meanwhile isn't overwritten.
+        TvSettings was = new TvSettings(), now = new TvSettings();
+        now.q = "forest"; now.mfFavmax = 2000; now.paused = true;
+        check("only the changed settings go up (single filters, the Most favourited range whole)",
+            String.valueOf(TvSettings.changes(now, was)).equals("[filters.q, mostfav, paused]"), TvSettings.changes(now, was));
+        check("nothing changed: nothing goes up", TvSettings.changes(was, new TvSettings()).isEmpty(), "");
+        check("never sent before: everything goes up", TvSettings.changes(now, null) == null, "");
+
         System.out.println(fail == 0 ? "ALL PASSED" : fail + " FAILED");
         System.exit(fail == 0 ? 0 : 1);
     }

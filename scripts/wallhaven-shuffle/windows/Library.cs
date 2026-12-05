@@ -30,6 +30,8 @@ namespace WallhavenShuffle
         string syncToken = "", syncId = "", syncName = "", stHash = "";
         int syncV = -1, cmdSeq, cmdAck;   // cmdAck: the last command from the remote seen here (the remote shows it arrived)
         bool settingsDirty, syncLive, syncReachable = true;
+        Dictionary<string, object> syncedSettings;   // this PC's settings as the service last had them: only what differs goes up
+        int settingsGen;                              // counts changes, so one made during a check-in isn't marked as sent
         string syncError = "";
         readonly Dictionary<string, Tuple<DateTime, List<Wall>>> folderCache = new Dictionary<string, Tuple<DateTime, List<Wall>>>(StringComparer.OrdinalIgnoreCase);
         HashSet<string> hiddenLocal;          // "Never show this one" for pictures of your own (not Wallhaven: not synced)
@@ -56,6 +58,8 @@ namespace WallhavenShuffle
                     syncV = int.TryParse(str("v"), out n) ? n : -1;
                     cmdSeq = int.TryParse(str("cs"), out n) ? n : 0;
                     settingsDirty = str("dirty") == "True";
+                    object synced;
+                    syncedSettings = s.TryGetValue("synced", out synced) ? synced as Dictionary<string, object> : null;
                 }
             }
             // Before 2.2, "Never show this one" was blocked.txt: Wallhaven ones move to Hidden (synced), the rest stay here.
@@ -75,7 +79,7 @@ namespace WallhavenShuffle
                 { "outbox", outbox.Cast<object>().ToArray() },
                 { "folders", folderNames.ToDictionary(kv => kv.Key, kv => (object)kv.Value) },
                 { "files", folderFiles.ToDictionary(kv => kv.Key, kv => (object)kv.Value.ToArray()) },
-                { "sync", new Dictionary<string, object> { { "token", syncToken }, { "id", syncId }, { "name", syncName }, { "v", syncV }, { "cs", cmdSeq }, { "dirty", settingsDirty.ToString() }, { "st", stHash } } } };
+                { "sync", new Dictionary<string, object> { { "token", syncToken }, { "id", syncId }, { "name", syncName }, { "v", syncV }, { "cs", cmdSeq }, { "dirty", settingsDirty.ToString() }, { "st", stHash }, { "synced", syncedSettings } } } };
             WriteFileSafely(LibraryFile, Json.Write(root));
         }
 
@@ -149,6 +153,18 @@ namespace WallhavenShuffle
             }
         }
 
+        // Whether a folder of your own is there, looked at once every 30 s: this is asked every second, and on a
+        // sleeping NAS or a dropped network drive Directory.Exists can hang for seconds.
+        readonly Dictionary<string, Tuple<DateTime, bool>> folderThere = new Dictionary<string, Tuple<DateTime, bool>>(StringComparer.OrdinalIgnoreCase);
+        bool FolderThere(string f)
+        {
+            Tuple<DateTime, bool> t;
+            if (folderThere.TryGetValue(f, out t) && DateTime.UtcNow - t.Item1 < TimeSpan.FromSeconds(30)) return t.Item2;
+            bool there = Directory.Exists(f);
+            folderThere[f] = Tuple.Create(DateTime.UtcNow, there);
+            return there;
+        }
+
         // There's something to shuffle: the toplist with a service address, or a source whose folder exists.
         public bool HasSource
         {
@@ -158,7 +174,7 @@ namespace WallhavenShuffle
                 {
                     if (k == "toplist") { if (!string.IsNullOrEmpty(settings.Server)) return true; continue; }
                     string f = SourceFolder(k);
-                    if (f != null && (Directory.Exists(f) || k == "fav" || !k.StartsWith("folder:"))) return true;
+                    if (f != null && (k == "fav" || !k.StartsWith("folder:") || FolderThere(f))) return true;
                 }
                 return false;
             }
@@ -357,7 +373,12 @@ namespace WallhavenShuffle
                 else if (!File.Exists(dst))
                     Log((Native.LinkOrCopy(FileOf(w), dst) ? "added (linked) " : "added (copied: another drive) ") + Describe(w) + " to " + p.Name);
             }
-            catch (Exception ex) { Log(p.Name + ": " + ex.Message); }
+            catch (Exception ex)
+            {
+                // nothing recorded: an add without its file would look deleted in Explorer at the next pass
+                Log("couldn't " + (inIt ? "take " + Describe(w) + " out of " : "add " + Describe(w) + " to ") + p.Name + ": " + ex.Message);
+                return;
+            }
             if (item != null && pl != null)
             {
                 Change(inIt ? SyncDoc.Op("remove", "pl", pl.Id, "id", item.Id) : SyncDoc.Op("add", "pl", pl.Id, "item", SyncDoc.ItemDict(item)));
@@ -381,6 +402,8 @@ namespace WallhavenShuffle
             if (id == null || !Directory.Exists(folder)) return null;
             return Directory.EnumerateFiles(folder, id + ".*").FirstOrDefault(f => Wall.IsImageFile(f) && Path.GetFileNameWithoutExtension(f).Equals(id, StringComparison.OrdinalIgnoreCase));
         }
+
+        bool warnedAllGone;
 
         static void RemoveFile(string path) { if (!Native.Recycle(path)) File.Delete(path); }
 
@@ -407,9 +430,34 @@ namespace WallhavenShuffle
             if (item != null) Change(SyncDoc.Op("add", "pl", "hidden", "item", SyncDoc.ItemDict(item)));
             else { hiddenLocal.Add(current.Id); WriteList("blocked.txt", hiddenLocal); }
             Log("hid " + Describe(current));
+            undoHides.Add(new KeyValuePair<Wall, string>(current, item != null ? item.Id : current.Id));
+            if (undoHides.Count > 50) undoHides.RemoveAt(0);
             prepared = null;
             MoveOnFromHidden(rot.Forget(IsHiddenEntry), "hidden");
         }
+
+        // Hides done here since the app started, newest last (with each one's key in Hidden), for the undo. No notice
+        // pops up: hiding several in a row must not stack notifications (his call, 2026-12-05).
+        readonly List<KeyValuePair<Wall, string>> undoHides = new List<KeyValuePair<Wall, string>>();
+        public bool CanUndoHide { get { return undoHides.Any(x => IsHidden(x.Key)); } }
+
+        // Ctrl+Alt+Shift+Z / "Show the last hidden one again": the last one hidden here comes off Hidden and back on
+        // screen; pressed again, the one hidden before it. Ones shown again some other way meanwhile are skipped.
+        public void UndoHide()
+        {
+            while (undoHides.Count > 0)
+            {
+                var last = undoHides[undoHides.Count - 1];
+                undoHides.RemoveAt(undoHides.Count - 1);
+                if (!IsHidden(last.Key)) continue;
+                Unhide(new[] { last.Value });
+                Log("undid hiding " + Describe(last.Key));
+                ShowAgain(last.Key);
+                return;
+            }
+        }
+        // Puts a wallpaper back on screen as a new change (tests swap it so they never touch the real wallpaper).
+        internal Action<Wall> ShowAgain;
 
         // The one on screen was hidden (here or on another device): the next in the history from where it was, or a new one.
         void MoveOnFromHidden(int follow, string why)
@@ -588,14 +636,16 @@ namespace WallhavenShuffle
                 "Create", "", n => CheckPlaylistName(n, null));
             if (name == null) return;
             string problem = CreatePlaylist(name, addCurrent);
-            if (problem != null) Log("new playlist: " + problem);
+            if (problem != null) { Log("new playlist: " + problem); FluentDialog.Confirm(owner, "Couldn't create \"" + name + "\"", problem, "OK", false); }
         }
 
         public void RenamePlaylistDialog(SourceInfo p, Form owner)
         {
             if (p == null || !p.Own) return;
             string name = FluentDialog.Ask(owner, "Rename playlist", "A new name for \"" + p.Name + "\".", "Rename", p.Name, n => CheckPlaylistName(n, p.Key));
-            if (name != null) { string problem = RenamePlaylist(p, name); if (problem != null) Log("rename: " + problem); }
+            if (name == null) return;
+            string problem = RenamePlaylist(p, name);
+            if (problem != null) { Log("rename: " + problem); FluentDialog.Confirm(owner, "Couldn't rename \"" + p.Name + "\"", problem, "OK", false); }
         }
 
         public void DeleteSourceDialog(SourceInfo p, Form owner)
@@ -605,7 +655,8 @@ namespace WallhavenShuffle
             bool ok = p.Own
                 ? FluentDialog.Confirm(owner, "Delete \"" + p.Name + "\"?", "It goes from every synced device. Its folder and " + n + " picture" + (n == 1 ? "" : "s") + " go to the Recycle Bin; wallpapers it shares with other playlists stay there.", "Delete")
                 : FluentDialog.Confirm(owner, "Stop using \"" + p.Name + "\"?", "The folder and its pictures stay where they are; it's only taken off this list.", "Stop using");
-            if (ok) DeleteSource(p);
+            if (ok && !DeleteSource(p))
+                FluentDialog.Confirm(owner, "Couldn't delete \"" + p.Name + "\"", "Its folder couldn't go to the Recycle Bin: a picture in it may be open, or its drive has no Recycle Bin. Nothing was deleted.", "OK", false);
         }
 
         // A dialog is open (the flyout stays open behind it).
@@ -682,13 +733,18 @@ namespace WallhavenShuffle
                 }
                 names[p.Id] = p.Name;
             }
+            // the service answering with no playlists at all while this PC had several looks like lost data, not
+            // deletions: the folders stay (delete them in Explorer if that was meant)
+            bool allGone = own.Count == 0 && names.Count >= 2;
+            if (allGone && !warnedAllGone) { warnedAllGone = true; Log("sync: the service has no playlists; their folders are left as they are"); }
             foreach (var id in names.Keys.ToList())
             {
-                if (d.Find(id) != null) continue;
+                if (d.Find(id) != null || allGone) continue;
                 string dir = Path.Combine(root, names[id]);
                 if (Directory.Exists(dir) && !own.Any(p => string.Equals(p.Name, names[id], StringComparison.OrdinalIgnoreCase)))
                 {
                     if (Native.Recycle(dir)) Log("playlist " + names[id] + " was deleted on another device: its folder is in the Recycle Bin");
+                    else Log("playlist " + names[id] + " was deleted on another device; its folder is left in place (no Recycle Bin there)");
                 }
                 names.Remove(id); files.Remove(id);
             }
@@ -774,7 +830,6 @@ namespace WallhavenShuffle
         public bool Paired { get { return syncToken.Length > 0; } }
         public string SyncName { get { return syncName; } }
         public bool SyncReachable { get { return syncReachable; } }
-        public string SyncError { get { return syncError; } }
 
         // Other devices (for "Show on ..."): id -> name, TVs first.
         public List<KeyValuePair<string, string>> OtherDevices()
@@ -798,7 +853,18 @@ namespace WallhavenShuffle
 
         void KickSync() { if (syncTimer != null) syncTimer.Change(300, Timeout.Infinite); }
 
-        void MarkSettingsDirty() { if (!Paired) return; settingsDirty = true; SaveLibrary(); KickSync(); }
+        void MarkSettingsDirty() { if (!Paired) return; settingsDirty = true; settingsGen++; SaveLibrary(); KickSync(); }
+
+        // The settings to send (on the UI thread): only the ones changed here since the service last had them, so a change
+        // made on the TV or the remote meanwhile isn't overwritten with this PC's older value. Null = nothing to send.
+        Dictionary<string, object> SettingsPatch(out Dictionary<string, object> full, out int gen)
+        {
+            full = null; gen = settingsGen;
+            if (!settingsDirty) return null;
+            full = LocalDeviceSettings().ToDict();
+            var patch = DeviceSettings.Changes(full, syncedSettings);
+            return patch.Count > 0 ? patch : null;
+        }
 
         DeviceSettings LocalDeviceSettings()
         {
@@ -826,11 +892,11 @@ namespace WallhavenShuffle
                 if (!Paired && settings.SyncKey.Length > 0 && server.Length > 0) Register(server, settings.SyncKey);
                 if (!Paired || server.Length == 0) { wait = 60000; return; }
                 // what to send, read on the UI thread
-                List<Dictionary<string, object>> ops = null; Dictionary<string, object> st = null, patch = null; int v = 0, cs = 0; string thumbFor = null;
+                List<Dictionary<string, object>> ops = null; Dictionary<string, object> st = null, patch = null, full = null; int v = 0, cs = 0, gen = 0; string thumbFor = null;
                 Invoke(new Action(delegate
                 {
                     ops = outbox.ToList();
-                    if (settingsDirty) patch = LocalDeviceSettings().ToDict();
+                    patch = SettingsPatch(out full, out gen);
                     st = StatusForRemote(out thumbFor);
                     v = syncV; cs = cmdSeq;
                 }));
@@ -853,7 +919,7 @@ namespace WallhavenShuffle
                 }
                 var r = SyncClient.Call(server, "poll", body, syncToken);
                 int sentOps = ops.Count - (patch != null ? 1 : 0);
-                Post(delegate { AfterPoll(r, sentOps, patch != null, hash); });
+                Post(delegate { AfterPoll(r, sentOps, full, gen, hash); });
                 object live;
                 syncLive = r.TryGetValue("live", out live) && live is bool && (bool)live;
                 syncReachable = true; syncError = "";
@@ -876,10 +942,11 @@ namespace WallhavenShuffle
         }
 
         // The answer of a check-in, on the UI thread.
-        void AfterPoll(Dictionary<string, object> r, int sentOps, bool sentSettings, string hash)
+        // sentSettings: this PC's whole settings when the changed ones went up (gen: the change count then), else null.
+        void AfterPoll(Dictionary<string, object> r, int sentOps, Dictionary<string, object> sentSettings, int gen, string hash)
         {
             outbox.RemoveRange(0, Math.Min(sentOps, outbox.Count));
-            if (sentSettings) settingsDirty = false;
+            if (sentSettings != null) { syncedSettings = sentSettings; if (settingsGen == gen) settingsDirty = false; }
             stHash = hash;
             object v, docObj, cs, cmds;
             if (r.TryGetValue("cs", out cs)) try { cmdSeq = Convert.ToInt32(cs); } catch (Exception) { }
@@ -919,12 +986,14 @@ namespace WallhavenShuffle
             if (me.TryGetValue("name", out name)) syncName = Convert.ToString(name);
             if (!me.TryGetValue("settings", out s)) return;
             var remote = DeviceSettings.FromDict(s as Dictionary<string, object>);
-            if (remote == null || remote.Signature == LocalDeviceSettings().Signature) return;
+            if (remote == null) return;
+            if (remote.Signature == LocalDeviceSettings().Signature) { syncedSettings = LocalDeviceSettings().ToDict(); return; }
             bool listChanged = remote.Filters.ListQuery() != settings.Filters.ListQuery();
             settings.Filters = remote.Filters;
             if (!remote.MostFav.Same(settings.MostFav)) ApplyMostFav(remote.MostFav);
             if (remote.Sort != settings.Sort) ApplySort(remote.Sort);
-            if (remote.Every * 60 != settings.IntervalSeconds) { settings.IntervalSeconds = remote.Every * 60; nextChange = DateTime.Now.AddSeconds(Math.Min(settings.IntervalSeconds, Math.Max(0, (nextChange - DateTime.Now).TotalSeconds))); }
+            // compared in minutes, as sent: a custom 90 s stays until the minutes are changed elsewhere
+            if (remote.Every != LocalDeviceSettings().Every) { settings.IntervalSeconds = remote.Every * 60; nextChange = DateTime.Now.AddSeconds(Math.Min(settings.IntervalSeconds, Math.Max(0, (nextChange - DateTime.Now).TotalSeconds))); }
             if (remote.Paused != settings.Paused) { settings.Paused = remote.Paused; if (!settings.Paused) nextChange = DateTime.Now.AddSeconds(settings.IntervalSeconds); }
             if (remote.Keep != settings.KeepId)
             {
@@ -937,6 +1006,7 @@ namespace WallhavenShuffle
             next.AddRange(settings.Sources.Where(k => k.StartsWith("folder:")));
             if (listChanged) { nextListRefresh = DateTime.MinValue; nextFavRefresh = DateTime.MinValue; prepared = null; }
             SetSources(next, false);
+            syncedSettings = LocalDeviceSettings().ToDict();
             if (window != null && !window.IsDisposed) window.LoadValues();
         }
 
@@ -984,7 +1054,7 @@ namespace WallhavenShuffle
         Dictionary<string, object> StatusForRemote(out string thumbFor)
         {
             thumbFor = null;
-            var st = new Dictionary<string, object> { { "app", "pc 2.12" } };
+            var st = new Dictionary<string, object> { { "app", "pc " + SyncClient.Version } };
             if (current != null)
             {
                 var item = ItemOf(current);
@@ -1123,7 +1193,7 @@ namespace WallhavenShuffle
             }
             foreach (var op in outbox) server.Apply(op);
             doc = server;
-            syncV = -1; cmdSeq = 0; stHash = ""; settingsDirty = true;
+            syncV = -1; cmdSeq = 0; stHash = ""; settingsDirty = true; syncedSettings = null;
             settings.Save();
             SaveLibrary();
             Log("synced as " + syncName + (outbox.Count > 0 ? " (" + outbox.Count + " changes from this PC to send)" : ""));
@@ -1134,7 +1204,7 @@ namespace WallhavenShuffle
         void SignedOut(string why)
         {
             if (!Paired) return;
-            syncToken = ""; syncId = ""; syncV = -1; outbox.Clear(); settingsDirty = false;
+            syncToken = ""; syncId = ""; syncV = -1; outbox.Clear(); settingsDirty = false; syncedSettings = null;
             SaveLibrary();
             Log("sync: " + why + "; carrying on with this PC's own copy of the playlists");
             Changed();
