@@ -330,7 +330,7 @@ function Get-BackgroundGroups {
 
 function New-ConfText($c) {
     $l = @('# Written by the omae-wa-mou-debloated setup wizard. Re-run the wizard to change it.')
-    foreach ($k in 'ANIM_SCALE', 'INCLUDE_USER_APPS', 'PREINSTALLED_APPS', 'STOP_ONLY', 'EXTRA_PROTECT', 'XIAOMI_ANIM_KEY', 'UNWHITELIST_NETFLIX', 'START_KEYMAPPER_EXPERT_MODE', 'QUIET_APPS', 'DAILY_REFRESH', 'DAILY_REFRESH_HOUR', 'WIFI_IPV6_ROUTER_FIX', 'VOLUME_HOLD_REPEAT', 'IDLE_TRIM_MINUTES', 'PANEL_60HZ_FIX', 'KEEP_OFF', 'LIVE_TV_BUTTON_INPUT', 'AUTO_SWITCH_INPUT') {
+    foreach ($k in 'ANIM_SCALE', 'INCLUDE_USER_APPS', 'PREINSTALLED_APPS', 'STOP_ONLY', 'EXTRA_PROTECT', 'XIAOMI_ANIM_KEY', 'UNWHITELIST_NETFLIX', 'START_KEYMAPPER_EXPERT_MODE', 'QUIET_APPS', 'DAILY_REFRESH', 'DAILY_REFRESH_HOUR', 'WIFI_IPV6_ROUTER_FIX', 'APP_BUTTONS_FIX', 'VOLUME_HOLD_REPEAT', 'IDLE_TRIM_MINUTES', 'PANEL_60HZ_FIX', 'KEEP_OFF', 'LIVE_TV_BUTTON_INPUT', 'AUTO_SWITCH_INPUT') {
         if ($null -eq $c.$k) { continue }
         $l += ('{0}="{1}"' -f $k, $c.$k)
     }
@@ -419,6 +419,7 @@ function Step-Background {
         DAILY_REFRESH               = $(if ($daily) { '1' } else { '0' })
         DAILY_REFRESH_HOUR          = "$([int]$dailyHour)"
         WIFI_IPV6_ROUTER_FIX        = '1'
+        APP_BUTTONS_FIX             = '1'
         VOLUME_HOLD_REPEAT          = '1'
         IDLE_TRIM_MINUTES           = '10'
         PANEL_60HZ_FIX              = '1'
@@ -880,6 +881,7 @@ function Invoke-Undo {
         [void](Sh 'for p in $(cat /data/local/tmp/tv-volhold.pid 2>/dev/null); do kill $p; pkill -P $p; done 2>/dev/null; rm -f /data/local/tmp/tv-volhold.sh /data/local/tmp/tv-volhold.pid /data/local/tmp/tv-volhold.held /data/local/tmp/tv-volhold.unsupported')
         [void](Sh 'for p in $(cat /data/local/tmp/tv-keys.pid 2>/dev/null); do kill $p; pkill -P $p; done 2>/dev/null; rm -f /data/local/tmp/tv-keys.sh /data/local/tmp/tv-keys.pid /data/local/tmp/tv-apply.keepoff /data/local/tmp/tv-next.sh')
         [void](Sh 'for k in ip_reachability_ignore_incompleted_ipv6_default_router_version ip_reachability_ignore_incompleted_ipv6_dns_server_version; do device_config delete connectivity $k; done')
+        [void](Sh 'cmd appops set com.google.android.apps.tv.launcherx SYSTEM_ALERT_WINDOW default 2>/dev/null')   # APP_BUTTONS_FIX
         # Netflix back on the power-saving whitelist (UNWHITELIST_NETFLIX took it off; Android remembers that across
         # restarts), plus what the boot helper setup leaves behind.
         [void](Sh 'cmd deviceidle sys-whitelist +com.netflix.ninja >/dev/null 2>&1; cmd deviceidle whitelist -com.termux >/dev/null 2>&1; cmd deviceidle whitelist -com.termux.boot >/dev/null 2>&1; rm -rf /sdcard/Download/tvagent /data/local/tmp/keymapper_sysbridge_starter')
@@ -923,7 +925,8 @@ function Show-Status {
         'echo notifs=$(cmd notification list 2>/dev/null | grep -cE ''\|(io.github.sds100.keymapper|com.tpn.adbautoenable)\|''); ' +
         'echo dns=$(settings get global private_dns_mode) $(settings get global private_dns_specifier); ' +
         'echo drops=$(dumpsys wifi 2>/dev/null | grep -c CMD_IP_REACHABILITY_LOST); ' +
-        'echo v6fix=$(device_config get connectivity ip_reachability_ignore_incompleted_ipv6_default_router_version)') |
+        'echo v6fix=$(device_config get connectivity ip_reachability_ignore_incompleted_ipv6_default_router_version); ' +
+        'echo appkeys=$(pm path com.google.android.apps.tv.launcherx >/dev/null 2>&1 && { cmd appops get com.google.android.apps.tv.launcherx SYSTEM_ALERT_WINDOW | grep -c '': allow''; } || echo n)') |
         ForEach-Object { if ($_ -match '^(\w+)=(.*)$') { $h[$Matches[1]] = $Matches[2].Trim() } }
     $mark = { param([bool]$good) if ($good) { 'ok' } else { 'CHECK' } }
     $hasAgent = $script:Info.All -contains 'com.termux.boot'
@@ -939,6 +942,7 @@ function Show-Status {
     if ($live) { Info ("{0,-32} {1}" -f 'Live TV button', $(if ($h.keys -eq '1') { "opens $live" } else { 'helper not running' })) }
     $auto = "$($script:State.conf.AUTO_SWITCH_INPUT)"
     if ($auto) { Info ("{0,-32} {1}" -f 'Auto switch', $(if ($h.keys -eq '1') { "to $auto when it turns on" } else { 'helper not running' })) }
+    if ($h.appkeys -ne 'n') { Info ("{0,-32} {1}" -f 'Remote app buttons', $(if ($h.appkeys -eq '1') { 'work with your home screen' } else { 'blocked (press the refresh button once)' })) }
     Info ("{0,-32} {1}" -f 'Private DNS', $h.dns)
     $drops = [int]$h.drops
     Info ("{0,-32} {1}" -f 'Wi-Fi IPv6 router fix', $(if ($h.v6fix -eq '1') { 'on' } else { 'off' }))

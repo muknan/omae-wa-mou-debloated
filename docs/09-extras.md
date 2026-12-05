@@ -127,6 +127,25 @@ or Live TV on the last input used if it's off. `LIVE_TV_BUTTON_INPUT` makes the 
 - **Who runs it.** The boot helper starts it (and restarts it, so a changed setting takes effect), and
   `tv-daily.sh` restarts it within a minute if it stops. Another button name: `LIVE_TV_KEY` (as `getevent -l` shows it).
 
+## The remote's app buttons (YouTube, Prime Video, JioHotstar…)
+
+With Projectivy (or any other launcher) as the home screen, the YouTube, Prime Video, JioHotstar and Sony LIV
+buttons can do nothing at all. The firmware hands those buttons to Google TV's own launcher, which then opens the
+app; but that launcher now runs in the background, and Android blocks background apps from opening other apps. The
+TV's log shows it for every press (`adb shell "logcat -d | grep 'Background activity launch blocked'"`, with
+`callingPackage: com.google.android.apps.tv.launcherx`). Netflix's button went another way and kept working.
+
+**The fix (on by default, `APP_BUTTONS_FIX="1"` in `tv-apply.conf`):** the boot helper gives Google TV's launcher
+"display over other apps", which Android accepts as leave to open apps from the background. It draws nothing with
+it; the buttons open their apps exactly as on a stock TV, links into the app included. By hand:
+
+```powershell
+adb shell cmd appops set com.google.android.apps.tv.launcherx SYSTEM_ALERT_WINDOW allow
+```
+
+Undo: the same with `default` instead of `allow`, and `APP_BUTTONS_FIX="0"`. (Measured on the Xiaomi test TV,
+Android 14: before, every press was `BAL_BLOCK`; after, `BAL_ALLOW_SAW_PERMISSION` and the app opened.)
+
 ## Switching to a console when it turns on (no HDMI-CEC)
 
 HDMI-CEC can switch the TV to a console that turns on, but it also couples power (the TV turning on wakes the

@@ -40,6 +40,13 @@ UNWHITELIST_NETFLIX=1
 # 0 = leave Android's default. See docs/09.
 WIFI_IPV6_ROUTER_FIX=1
 
+# 1 = the remote's app buttons (YouTube, Prime Video, JioHotstar, Sony LIV) keep working with another home screen.
+# The firmware hands those buttons to Google TV's launcher, which opens the app; with another home screen in front
+# that launcher runs in the background, and Android 10+ blocks apps in the background from opening other apps, so
+# the button did nothing. This lets that one launcher open apps ("display over other apps", which Android accepts
+# for that). 0 = leave it. See docs/09.
+APP_BUTTONS_FIX=1
+
 # 1 = holding a volume button keeps changing the volume. Android doesn't repeat held keys while an accessibility
 # service filters key events (Projectivy's does, for its Home button), so holding VOLUME moves it one step only.
 # tv-volhold.sh listens to the remote (read-only: no button is intercepted) and steps the volume about 16 times a
@@ -156,6 +163,11 @@ if [ "$WIFI_IPV6_ROUTER_FIX" = "1" ] && [ "${SDK:-0}" -ge 29 ]; then
     for k in ip_reachability_ignore_incompleted_ipv6_default_router_version ip_reachability_ignore_incompleted_ipv6_dns_server_version; do
         [ "$(device_config get connectivity $k 2>/dev/null)" = "1" ] || { device_config put connectivity $k 1 >/dev/null 2>&1 && log "Wi-Fi IPv6 router fix: set $k"; }
     done
+fi
+GTV=com.google.android.apps.tv.launcherx
+if [ "$APP_BUTTONS_FIX" = "1" ] && [ "${SDK:-0}" -ge 29 ] && pm path $GTV >/dev/null 2>&1 &&
+   ! cmd appops get $GTV SYSTEM_ALERT_WINDOW 2>/dev/null | grep -q ': allow'; then
+    cmd appops set $GTV SYSTEM_ALERT_WINDOW allow && log "app buttons: Google TV's launcher may open apps again (YouTube, Prime Video... buttons)"
 fi
 
 # "restricted" standby bucket exists from Android 11; older versions get the strictest one they have.
