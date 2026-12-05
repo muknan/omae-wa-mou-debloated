@@ -34,7 +34,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * is open, once a minute with no connection), with one small request; the playlists come down only when they changed.
  */
 final class Sync {
-    static final String VERSION = "1.24";
+    static final String VERSION = "1.25";
 
     // ---- settings (always local; mirrored to the service when paired)
 

@@ -154,6 +154,9 @@ public final class SettingsActivity extends Activity implements Sync.Listener {
         TextView add = pill("Add to playlist", v -> addToPlaylist());
         TextView hide = pill("Never show this one", v -> hideCurrent());
         row2.addView(favBtn); row2.addView(add); row2.addView(hide);
+        // no gap after a row's last pill: "Never show this one" needs that room to stay on one line
+        ((LinearLayout.LayoutParams) next.getLayoutParams()).setMargins(0, 0, 0, 0);
+        ((LinearLayout.LayoutParams) hide.getLayoutParams()).setMargins(0, 0, 0, 0);
         row2.setPadding(0, dp(10), 0, 0);
         box.addView(row1);
         box.addView(row2);
@@ -755,7 +758,8 @@ public final class SettingsActivity extends Activity implements Sync.Listener {
     private TextView pill(String label, View.OnClickListener click) {
         TextView t = text(label, 16, FG, false);
         t.setFocusable(true); t.setClickable(true);
-        t.setPadding(dp(18), dp(10), dp(18), dp(10));
+        t.setPadding(dp(16), dp(10), dp(16), dp(10));
+        t.setSingleLine(true); t.setEllipsize(android.text.TextUtils.TruncateAt.END);   // a pill is one line, never two
         StateListDrawable d = new StateListDrawable();
         d.addState(new int[]{android.R.attr.state_focused}, round(FG, 22));
         d.addState(new int[]{}, round(RAISED, 22));
